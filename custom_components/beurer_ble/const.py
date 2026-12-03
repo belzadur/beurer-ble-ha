@@ -19,6 +19,7 @@ LISTEN_TIME = 30
 SIGNAL_UPDATE = f"{DOMAIN}_update_{{}}"
 CONF_PERSONS = "persons"  # {device person id: HA person entity}
 CONF_AUTO_ASSIGN = "auto_assign"  # assign guest weighings by weight
+CONF_KEEP_DAYS = "keep_days"  # keep readings in the integration this many days, 0 = forever
 
 # Guest weighing goes to the person with the closest last weight if it is within
 # MAX_DIFF and the next candidate is at least MARGIN further away.

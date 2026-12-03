@@ -35,6 +35,7 @@ async def async_setup_frontend(hass: HomeAssistant) -> None:
     # Version in the URL so browsers load the new script after an update.
     frontend.add_extra_js_url(hass, f"{STATIC_URL}/{SCRIPT}?v={integration.version}")
     websocket_api.async_register_command(hass, ws_persons)
+    websocket_api.async_register_command(hass, ws_history)
     data["static"] = True
 
 
@@ -63,8 +64,7 @@ def ws_persons(hass: HomeAssistant, connection: websocket_api.ActiveConnection, 
                 if reg is None or reg.device_id is None:
                     continue
                 ha_person = coordinator.ha_person(pid)
-                # Mapped persons share one device across scale and monitor.
-                group = ha_person or ("guest" if pid == "guest" else f"{entry.entry_id}:{pid}")
+                group = _group(entry, coordinator, pid)
                 person = persons.get(group)
                 if person is None:
                     name = coordinator.persons.get(pid, pid)
@@ -77,5 +77,31 @@ def ws_persons(hass: HomeAssistant, connection: websocket_api.ActiveConnection, 
                         "ha_person": ha_person,
                         "entities": {},
                     }
+                # Scale and monitor both have a "timestamp" sensor; keep them apart.
+                if key == "timestamp" and "systolic" in meas:
+                    key = "bp_timestamp"
                 person["entities"].setdefault(key, entity_id)
     connection.send_result(msg["id"], sorted(persons.values(), key=lambda p: p["name"]))
+
+
+def _group(entry, coordinator, pid: str) -> str:
+    """Card person id: mapped persons share one device across scale and monitor."""
+    return coordinator.ha_person(pid) or ("guest" if pid == "guest" else f"{entry.entry_id}:{pid}")
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/history", vol.Required("person"): str}
+)
+@callback
+def ws_history(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """All stored readings of one card person (scale and monitor), oldest first."""
+    readings: list[dict] = []
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if entry.state is not ConfigEntryState.LOADED:
+            continue
+        coordinator = entry.runtime_data
+        for pid, lst in coordinator.history.items():
+            if _group(entry, coordinator, coordinator.effective_pid(pid)) == msg["person"]:
+                readings.extend(lst)
+    readings.sort(key=lambda m: m.get("timestamp", 0))
+    connection.send_result(msg["id"], readings)

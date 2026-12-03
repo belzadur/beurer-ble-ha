@@ -72,7 +72,20 @@ show: scale                # optional: scale (Waage) oder blood_pressure (Blutdr
 Mit `show` lässt sich je eine eigene Karte für die Waage und für den Blutdruck anlegen.
 
 - **Kacheln** mit den aktuellen Werten: Gewicht (mit Änderung zur letzten Wiegung), Körperfett, Wasser, Muskeln, Knochen, BMI, Grund- und Gesamtumsatz, Blutdruck und Puls. Es erscheint nur, was es für die Person gibt.
-- **Verlauf:** Eine Kachel antippen zeigt ihren Verlauf (beim Blutdruck systolisch und diastolisch). Oben lässt sich der Zeitraum umschalten. Doppelt antippen öffnet den Detail-Dialog.
+- **Verlauf:** Eine Kachel antippen zeigt ihren Verlauf (beim Blutdruck systolisch und diastolisch). Oben lässt sich der Zeitraum umschalten. Mit der Maus über einen Punkt fahren (oder ihn antippen) zeigt Datum und Wert. Doppelt antippen öffnet den Detail-Dialog.
+
+### Statistik-Karte
+
+*Karte hinzufügen → „Beurer BLE Statistik“* zeigt die letzten Messungen einer Person als Tabelle, je eine für Gewicht und Blutdruck:
+
+```yaml
+type: custom:beurer-ble-stats-card
+person: person.christoph   # optional
+show: blood_pressure       # optional: scale oder blood_pressure, leer = beides
+count: 10                  # Anzahl der letzten Messungen
+```
+
+Oben lässt sich die Anzahl umschalten (10, 30, 100). **CSV** lädt die Tabelle herunter (auf Deutsch mit `;` und Dezimalkomma, öffnet sich direkt in Excel). **PDF** öffnet den Druckdialog des Browsers, dort „Als PDF speichern“ wählen. Die Messwerte speichert die Integration selbst, unabhängig vom Recorder, der nur 10 Tage aufhebt. Wie lange, steht unter *Einstellungen → Geräte & Dienste → Beurer BLE → Konfigurieren* bei „Messwerte aufbewahren“ (Tage, 0 = unbegrenzt, Standard). Ältere Messungen aus der Zeit vor Version 1.0.4 kommen aus dem Recorder, soweit er sie noch hat. Das Diagramm der anderen Karte nutzt denselben Speicher, damit ist auch der Zeitraum „1 Jahr“ vollständig.
 
 ## Messwerte Personen in Home Assistant zuordnen
 
@@ -207,7 +220,20 @@ show: scale           # optional: scale or blood_pressure, empty = everything
 Use `show` for one card per category (scale, blood pressure).
 
 - **Tiles** with the latest values: weight (with the change since the last weighing), body fat, water, muscle, bone, BMI, BMR, AMR, blood pressure and pulse. Only what exists for the person is shown.
-- **History:** tap a tile to chart it (systolic and diastolic for blood pressure). Switch the range at the top. Double-tap opens the more-info dialog.
+- **History:** tap a tile to chart it (systolic and diastolic for blood pressure). Switch the range at the top. Hover over a point (or tap it) to see its date and value. Double-tap opens the more-info dialog.
+
+### Statistics card
+
+*Add card → "Beurer BLE Statistik"* lists a person's last readings as a table, one for weight and one for blood pressure:
+
+```yaml
+type: custom:beurer-ble-stats-card
+person: person.john    # optional
+show: blood_pressure   # optional: scale or blood_pressure, empty = both
+count: 10              # number of last readings
+```
+
+Switch the count at the top (10, 30, 100). **CSV** downloads the table. **PDF** opens the browser's print dialog; choose "Save as PDF". The integration stores the readings itself, independent of the recorder (which keeps only 10 days). Set how long under *Settings → Devices & services → Beurer BLE → Configure*, "Keep readings" (days, 0 = forever, the default). Readings from before version 1.0.4 come from the recorder as far as it still has them. The chart of the other card uses the same store, so the "1 year" range is complete too.
 
 ## Assigning measurements to Home Assistant persons
 

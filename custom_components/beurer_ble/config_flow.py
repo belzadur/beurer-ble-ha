@@ -15,12 +15,19 @@ from homeassistant.components.bluetooth import (
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.const import CONF_ADDRESS, CONF_NAME
 from homeassistant.core import callback
-from homeassistant.helpers.selector import EntitySelector, EntitySelectorConfig
+from homeassistant.helpers.selector import (
+    EntitySelector,
+    EntitySelectorConfig,
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
+)
 
 from .const import (
     CONF_AUTO_ASSIGN,
     CONF_CONSENT,
     CONF_FAMILY,
+    CONF_KEEP_DAYS,
     CONF_MODEL,
     CONF_PERSONS,
     DOMAIN,
@@ -145,6 +152,7 @@ class BeurerOptionsFlow(OptionsFlow):
                 data[CONF_CONSENT] = user_input.get(CONF_CONSENT, "")
             if family != FAMILY_BPM:
                 data[CONF_AUTO_ASSIGN] = user_input.get(CONF_AUTO_ASSIGN, True)
+            data[CONF_KEEP_DAYS] = int(user_input.get(CONF_KEEP_DAYS, 0))
             return self.async_create_entry(data=data)
 
         schema: dict[Any, Any] = {}
@@ -160,6 +168,9 @@ class BeurerOptionsFlow(OptionsFlow):
             schema[
                 vol.Optional(CONF_CONSENT, default=entry.options.get(CONF_CONSENT, ""))
             ] = str
+        schema[
+            vol.Optional(CONF_KEEP_DAYS, default=entry.options.get(CONF_KEEP_DAYS, 0))
+        ] = NumberSelector(NumberSelectorConfig(min=0, max=36500, step=1, mode=NumberSelectorMode.BOX))
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(schema),

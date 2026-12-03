@@ -22,10 +22,11 @@
     "step": {
       "init": {
         "title": "Assign persons",
-        "description": "Persons on the device: {persons}. Pick the matching Home Assistant person for each. Mapped values go to one device per person (e.g. sensor.john_weight). Unassigned persons are shown as \"Guest\". Persons appear here after the first measurement.\n\nConsent codes (standard-profile scales only) as slot:code, e.g. 1:1234, 2:5678.",
+        "description": "Persons on the device: {persons}. Pick the matching Home Assistant person for each. Mapped values go to one device per person (e.g. sensor.john_weight). Unassigned persons are shown as \"Guest\". Persons appear here after the first measurement.\n\nConsent codes (standard-profile scales only) as slot:code, e.g. 1:1234, 2:5678.\n\nReadings are kept in the integration for the statistics card and the chart, longer than the recorder.",
         "data": {
           "auto_assign": "Assign guest weighings by weight",
-          "consent_codes": "Consent codes"
+          "consent_codes": "Consent codes",
+          "keep_days": "Keep readings (days, 0 = forever)"
         }
       }
     }

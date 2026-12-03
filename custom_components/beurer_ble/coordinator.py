@@ -23,6 +23,7 @@ from .bpm_session import BPMSession
 from .const import (
     CONF_AUTO_ASSIGN,
     CONF_CONSENT,
+    CONF_KEEP_DAYS,
     CONF_PERSONS,
     COOLDOWN,
     DOMAIN,
@@ -71,6 +72,8 @@ class BeurerCoordinator:
         self.model = model
         self.persons: dict[str, str] = {}
         self.latest: dict[str, dict] = {}
+        # All readings per device person, kept longer than the recorder does.
+        self.history: dict[str, list[dict]] = {}
         self.battery: int | None = None
         self.last_sync: float | None = None
         self._start_byte = start_byte_for_name(name)
@@ -138,6 +141,7 @@ class BeurerCoordinator:
         if data := await self._store.async_load():
             self.persons = data.get("persons", {})
             self.latest = data.get("latest", {})
+            self.history = data.get("history") or {pid: [m] for pid, m in self.latest.items()}
             self.battery = data.get("battery")
             self._start_byte = data.get("start_byte", self._start_byte)
             self.needs_reference = set(data.get("needs_reference", []))
@@ -338,6 +342,10 @@ class BeurerCoordinator:
                 self.persons[pid] = label
                 changed = True
         for pid, lst in measurements.items():
+            # The scale sends its whole memory: keep older readings too (deduplicated).
+            for meas in lst:
+                if meas.get("timestamp"):
+                    changed |= self._add_history(pid, meas)
             old_ts = self.latest.get(pid, {}).get("timestamp", 0)
             new = sorted((m for m in lst if m["timestamp"] > old_ts), key=lambda m: m["timestamp"])
             if not new:
@@ -402,6 +410,7 @@ class BeurerCoordinator:
                         **meas,
                     },
                 )
+                self._add_history(pid, meas)
                 newest = meas
             if newest is not None:
                 self.latest[pid] = newest
@@ -417,11 +426,34 @@ class BeurerCoordinator:
         if changed:
             await self._async_save()
 
+    def _add_history(self, pid: str, meas: dict) -> bool:
+        """Add a reading unless one with the same timestamp is stored; True if added."""
+        if meas.get("timestamp", 0) < self._history_cutoff():
+            return False
+        lst = self.history.setdefault(pid, [])
+        if any(m.get("timestamp") == meas.get("timestamp") for m in lst):
+            return False
+        lst.append(meas)
+        lst.sort(key=lambda m: m.get("timestamp", 0))
+        return True
+
+    def _history_cutoff(self) -> float:
+        days = self.entry.options.get(CONF_KEEP_DAYS, 0)
+        return time.time() - days * 86400 if days else 0
+
+    def _prune_history(self) -> None:
+        if not (cutoff := self._history_cutoff()):
+            return
+        for pid in list(self.history):
+            self.history[pid] = [m for m in self.history[pid] if m.get("timestamp", 0) >= cutoff]
+
     async def _async_save(self) -> None:
+        self._prune_history()
         await self._store.async_save(
             {
                 "persons": self.persons,
                 "latest": self.latest,
+                "history": self.history,
                 "battery": self.battery,
                 "start_byte": self._start_byte,
                 "needs_reference": sorted(self.needs_reference),
