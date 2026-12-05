@@ -28,6 +28,7 @@ from .const import (
     COOLDOWN,
     DOMAIN,
     LISTEN_TIME,
+    RETRY_COOLDOWN,
     SIGNAL_UPDATE,
 )
 from .devices import FAMILY_SANITAS, FAMILY_STANDARD, DeviceModel
@@ -208,10 +209,15 @@ class BeurerCoordinator:
             return StandardSession(client, tz, self.model, consents)
         return BPMSession(client, tz)
 
+    def _retry_soon(self) -> None:
+        """Let the next advertisement start a new attempt after RETRY_COOLDOWN, not COOLDOWN."""
+        self._last_run = time.monotonic() - COOLDOWN + RETRY_COOLDOWN
+
     async def _async_sync(self) -> None:
         ble_device = bluetooth.async_ble_device_from_address(self.hass, self.address, connectable=True)
         if ble_device is None:
             _LOGGER.debug("%s: no connectable path to the device", self.address)
+            self._retry_soon()
             return
         session = None
         try:
@@ -223,7 +229,10 @@ class BeurerCoordinator:
                 max_attempts=3,
             )
         except (BleakError, TimeoutError) as err:
-            _LOGGER.debug("%s: connect failed: %s", self.address, err)
+            _LOGGER.warning(
+                "%s: connecting failed, will retry at the next advertisement: %s", self.address, err
+            )
+            self._retry_soon()
             return
         session = self._make_session(client)
         # Show each measurement right away instead of after the whole sync.

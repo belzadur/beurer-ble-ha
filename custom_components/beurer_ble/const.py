@@ -12,6 +12,8 @@ CONF_CONSENT = "consent_codes"
 
 # Do not reconnect sooner than this after a sync finished (seconds).
 COOLDOWN = 90
+# After a failed connect, try again this soon: the device only advertises briefly.
+RETRY_COOLDOWN = 5
 # Scales: after the first download stay connected this long and listen for a
 # measurement that finishes while we are connected, then download again.
 LISTEN_TIME = 30
