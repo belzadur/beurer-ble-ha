@@ -128,7 +128,9 @@ class BPMSession(BaseSession):
         self.connected_ok = True
         await self._read_battery()
         try:
-            # First reading can take a moment; then stop after a short pause.
-            await self._drain(self._handle, idle=8, total=60)
+            # The BM 85 pauses for more than 8 s within its memory (oldest first) and
+            # shows "Er" if we disconnect then; it disconnects by itself when done.
+            await self._drain(self._handle, idle=30, total=180)
+            _LOGGER.debug("Monitor sent nothing for 30 s, ending the sync")
         except ScaleDisconnected:
             _LOGGER.debug("Monitor disconnected after sending its readings")
