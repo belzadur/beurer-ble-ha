@@ -36,7 +36,7 @@ Sobald ein Gerät aufwacht, weil jemand auf die Waage steigt oder eine Blutdruck
 - **Waagen:** Die Integration stellt die Uhr, liest Batterie und Benutzerliste und holt die gespeicherten Messungen. Danach bleibt sie 30 s verbunden, falls noch gewogen wird, holt noch einmal ab und trennt.
 - **Blutdruckmessgeräte:** Die Integration empfängt alle gespeicherten Messungen. Das Gerät trennt danach von selbst.
 - **Am Gerät wird nichts gelöscht.** Die Beurer-App HealthManager funktioniert weiter.
-- **Zwischen zwei Abrufen** wartet die Integration mindestens 90 s. Scheitert der Verbindungsaufbau, versucht sie es schon nach 5 s wieder, solange das Gerät sendet, und schreibt eine Warnung ins Log. Verbindet sie oft nicht, steht kein Bluetooth-Proxy nah genug am Gerät.
+- **Zwischen zwei Abrufen** wartet die Integration mindestens 90 s. Scheitert der Verbindungsaufbau, versucht sie es schon nach 5 s wieder, solange das Gerät sendet, und schreibt eine Warnung ins Log. Verbindet sie oft nicht, steht kein Bluetooth-Proxy nah genug am Gerät. Mit Home Assistant ab 2026.6 fragt sie auch dann erneut, wenn das Gerät immer dasselbe Signal sendet (sonst meldet HA dieses erst wieder, nachdem das Gerät einige Minuten still war).
 
 ## Entitäten
 
@@ -184,7 +184,7 @@ When a device wakes up (you step on the scale or finish a blood pressure reading
 - **Scales:** the integration sets the clock, reads the battery and the user list, and downloads the stored measurements. It then listens for 30 s in case a weighing is still running, fetches once more and disconnects.
 - **Blood pressure monitors:** the integration receives all stored readings. The monitor then disconnects on its own.
 - **Nothing is deleted on the device,** so the Beurer HealthManager app keeps working.
-- **Between syncs** the integration waits at least 90 s. If connecting fails it tries again after 5 s while the device advertises, and logs a warning. Frequent failures mean no Bluetooth proxy is close enough to the device.
+- **Between syncs** the integration waits at least 90 s. If connecting fails it tries again after 5 s while the device advertises, and logs a warning. Frequent failures mean no Bluetooth proxy is close enough to the device. With Home Assistant 2026.6 or later it also retries while the device keeps sending the same advertisement (otherwise HA reports it again only after the device was silent for some minutes).
 
 ## Entities
 

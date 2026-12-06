@@ -183,8 +183,18 @@ class BeurerCoordinator:
             return
         self._last_run = time.monotonic()
         self._task = self.entry.async_create_background_task(
-            self.hass, self._async_sync(), f"{DOMAIN}_sync_{self.address}"
+            self.hass, self._async_sync_and_rearm(), f"{DOMAIN}_sync_{self.address}"
         )
+
+    async def _async_sync_and_rearm(self) -> None:
+        try:
+            await self._async_sync()
+        finally:
+            # The devices repeat one unchanged advertisement, and HA only reports a
+            # changed one: without this the next attempt waits until the device was
+            # gone for minutes. (HA 2026.6+; older versions keep that delay.)
+            if clear := getattr(bluetooth, "async_clear_advertisement_history", None):
+                clear(self.hass, self.address)
 
     def _make_session(self, client):
         tz = dt_util.get_default_time_zone()
