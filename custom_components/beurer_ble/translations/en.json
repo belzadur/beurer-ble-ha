@@ -79,6 +79,24 @@
           "description": "Initials as shown on the scale (e.g. JOH) or the user number (e.g. 102)."
         }
       }
+    },
+    "delete_blood_pressure_reading": {
+      "name": "Delete blood pressure reading",
+      "description": "Deletes one blood pressure reading of a person (for example a measurement of someone else). It is not added again when the monitor sends its memory.",
+      "fields": {
+        "person": {
+          "name": "Person",
+          "description": "HA person entity, or guest."
+        },
+        "timestamp": {
+          "name": "Time",
+          "description": "Reading time as Unix timestamp (seconds)."
+        },
+        "before": {
+          "name": "Before",
+          "description": "Delete all readings older than this Unix timestamp (instead of time)."
+        }
+      }
     }
   },
   "selector": {

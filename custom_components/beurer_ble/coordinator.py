@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from typing import Any
 
 from bleak.exc import BleakError
 from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
@@ -43,6 +44,11 @@ EVENT_MEASUREMENT = f"{DOMAIN}_measurement"
 
 
 GUEST_PIDS = ("guest",)
+
+
+def reading_key(ts: Any, meas: dict) -> str:
+    """Identity of a blood pressure reading: device time and values."""
+    return "|".join(str(v) for v in (ts, meas.get("systolic"), meas.get("diastolic"), meas.get("pulse")))
 
 
 def parse_consents(text: str | None) -> dict[int, int]:
@@ -93,6 +99,8 @@ class BeurerCoordinator:
         # Blood pressure monitors resend all stored readings every time and their
         # clock may be wrong: remember readings already seen (by content).
         self._seen: dict[str, None] = {}
+        # Blood pressure readings deleted by the user (reading_key), never added again.
+        self._deleted: set[str] = set()
         # Scale users that already had a body analysis (no reference measurement needed).
         self._analysed: set[str] = set()
         self.auto_assign: bool = entry.options.get(CONF_AUTO_ASSIGN, True)
@@ -147,6 +155,7 @@ class BeurerCoordinator:
             self._start_byte = data.get("start_byte", self._start_byte)
             self.needs_reference = set(data.get("needs_reference", []))
             self._seen = dict.fromkeys(data.get("seen", []))
+            self._deleted = set(data.get("deleted", []))
             self._analysed = set(data.get("analysed", [])) | {
                 pid for pid, m in self.latest.items() if m.get("fat_pct")
             }
@@ -156,6 +165,8 @@ class BeurerCoordinator:
                 guest = self.latest.get("guest")
                 if guest is None or meas.get("timestamp", 0) > guest.get("timestamp", 0):
                     self.latest["guest"] = meas
+            if self._move_guest_readings():
+                await self._async_save()
             if "guest" in self.latest:
                 self.persons.setdefault("guest", "Gast")
         self._unsub = bluetooth.async_register_callback(
@@ -413,6 +424,9 @@ class BeurerCoordinator:
                 key = f"{dev_pid}|{key}"
                 if key in self._seen:
                     continue
+                if reading_key(raw.get("device_ts"), raw) in self._deleted:
+                    self._seen[key] = None
+                    continue
                 self._seen[key] = None
                 ts = raw.get("device_ts")
                 plausible = ts is not None and 1262304000 <= ts <= now + 86400
@@ -456,6 +470,84 @@ class BeurerCoordinator:
         lst.sort(key=lambda m: m.get("timestamp", 0))
         return True
 
+    def _move_guest_readings(self) -> bool:
+        """Give guest blood pressure readings to the person whose memory sent them.
+
+        Readings sent before a device person was mapped sit with the guest. The
+        seen keys still hold the device person of each reading, so once that person
+        is mapped the reading moves over. Ambiguous readings stay with the guest.
+        """
+        guest = self.history.get("guest")
+        if not guest:
+            return False
+        owners: dict[str, set[str]] = {}
+        for key in self._seen:
+            dev_pid, _, rest = key.partition("|")
+            owners.setdefault(rest, set()).add(dev_pid)
+        moved = False
+        keep: list[dict] = []
+        for meas in guest:
+            pids = set()
+            if "systolic" in meas and meas.get("device_time_ok"):
+                pids = owners.get(
+                    "|".join(
+                        str(meas.get(k)) for k in ("timestamp", "systolic", "diastolic", "pulse")
+                    ),
+                    set(),
+                )
+            target = next(iter(pids)) if len(pids) == 1 else None
+            if target is None or self.effective_pid(target) != target:
+                keep.append(meas)
+                continue
+            self._add_history(target, meas)
+            latest = self.latest.get(target)
+            if latest is None or meas.get("timestamp", 0) > latest.get("timestamp", 0):
+                self.latest[target] = meas
+            moved = True
+        if not moved:
+            return False
+        if keep:
+            self.history["guest"] = keep
+        else:
+            self.history.pop("guest", None)
+        self._refresh_latest("guest")
+        _LOGGER.debug("Moved %d guest readings to their persons", len(guest) - len(keep))
+        return True
+
+    def _refresh_latest(self, pid: str) -> None:
+        """Latest of a person = newest reading left in its history."""
+        lst = self.history.get(pid)
+        if lst:
+            self.latest[pid] = max(lst, key=lambda m: m.get("timestamp", 0))
+        else:
+            self.latest.pop(pid, None)
+
+    async def async_delete_readings(
+        self, pid: str, timestamp: int | None = None, before: int | None = None
+    ) -> int:
+        """Delete blood pressure readings of a person: one (timestamp) or all older
+        than `before`. They are remembered and never added again. Returns the count."""
+
+        def hit(meas: dict) -> bool:
+            if "systolic" not in meas:
+                return False
+            ts = meas.get("timestamp", 0)
+            return ts == timestamp if timestamp is not None else ts < before
+
+        lst = self.history.get(pid, [])
+        gone = [m for m in lst if hit(m)]
+        if not gone:
+            return 0
+        self.history[pid] = [m for m in lst if not hit(m)]
+        for meas in gone:
+            self._deleted.add(reading_key(meas.get("timestamp"), meas))
+        latest = self.latest.get(pid)
+        if latest is not None and hit(latest):
+            self._refresh_latest(pid)
+        await self._async_save()
+        async_dispatcher_send(self.hass, SIGNAL_UPDATE.format(self.entry.entry_id))
+        return len(gone)
+
     def _history_cutoff(self) -> float:
         days = self.entry.options.get(CONF_KEEP_DAYS, 0)
         return time.time() - days * 86400 if days else 0
@@ -477,6 +569,7 @@ class BeurerCoordinator:
                 "start_byte": self._start_byte,
                 "needs_reference": sorted(self.needs_reference),
                 "seen": list(self._seen),
+                "deleted": sorted(self._deleted),
                 "analysed": sorted(self._analysed),
             }
         )

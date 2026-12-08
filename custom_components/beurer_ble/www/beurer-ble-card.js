@@ -790,6 +790,243 @@ if (!customElements.get("beurer-ble-stats-card-editor")) {
   customElements.define("beurer-ble-stats-card-editor", BeurerBleStatsCardEditor);
 }
 
+/*
+ *   type: custom:beurer-ble-bp-card
+ *   person: person.jane           # HA person (or "guest")
+ *   entity: sensor.jane_letzte_blutdruckmessung   # optional: reload when it changes
+ *   days: 30                      # chart range
+ *   rows: 20                      # readings in the list (newest first)
+ *   limits:                       # optional: colour by thresholds (entities or numbers)
+ *     sys_elevated: input_number.bp_sys_elevated
+ *     sys_high: input_number.bp_sys_high
+ *     dia_elevated: input_number.bp_dia_elevated
+ *     dia_high: input_number.bp_dia_high
+ *
+ * Blood pressure of one person from the integration's own readings: chart and a
+ * list where single readings can be deleted (e.g. a reading of someone else).
+ */
+const BP_TEXT = {
+  de: { pulse: "Puls", del: "Löschen", ask: "Diese Messung löschen?", yes: "Ja, löschen", no: "Abbrechen",
+        none: "Keine Messungen gespeichert.", nochart: "Keine Messungen im Zeitraum.", sys: "oben", dia: "unten",
+        irr: "unregelmäßiger Herzschlag", mov: "Bewegung", cuff: "Manschette saß nicht richtig", more: "weitere anzeigen" },
+  en: { pulse: "Pulse", del: "Delete", ask: "Delete this reading?", yes: "Yes, delete", no: "Cancel",
+        none: "No readings stored.", nochart: "No readings in this range.", sys: "systolic", dia: "diastolic",
+        irr: "irregular heartbeat", mov: "movement", cuff: "cuff not fitted", more: "show more" },
+};
+
+class BeurerBleBpCard extends HTMLElement {
+  setConfig(config) {
+    if (!config.person) throw new Error("person required");
+    this._config = { days: 30, rows: 20, ...config };
+    this._shown = Number(this._config.rows) || 20;
+    if (!this.shadowRoot) this.attachShadow({ mode: "open" });
+    this._readings = null;
+    this._ask = null;
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._lang = (hass.language || "en").startsWith("de") ? "de" : "en";
+    const watch = this._config.entity && hass.states[this._config.entity]?.last_updated;
+    const limits = JSON.stringify(this._limits());
+    if (this._readings === null || watch !== this._watch) {
+      this._watch = watch;
+      this._load();
+    } else if (limits !== this._limitsKey) {
+      this._render();
+    }
+  }
+
+  getCardSize() { return 8; }
+
+  _t(k) { return BP_TEXT[this._lang][k]; }
+
+  _limits() {
+    const out = {};
+    for (const [k, v] of Object.entries(this._config.limits || {})) {
+      out[k] = typeof v === "number" ? v : num(this._hass.states[v]?.state);
+    }
+    return out;
+  }
+
+  // 0 ok, 1 elevated, 2 high, -1 no limits
+  _level(m) {
+    const l = this._limits();
+    const need = ["sys_elevated", "sys_high", "dia_elevated", "dia_high"];
+    if (!need.every((k) => l[k] !== null && l[k] !== undefined)) return -1;
+    if (m.systolic >= l.sys_high || m.diastolic >= l.dia_high) return 2;
+    if (m.systolic >= l.sys_elevated || m.diastolic >= l.dia_elevated) return 1;
+    return 0;
+  }
+
+  async _load() {
+    try {
+      const all = await this._hass.callWS({ type: "beurer_ble/history", person: this._config.person });
+      this._readings = all.filter((r) => num(r.systolic) !== null && r.timestamp).reverse();
+      this._error = null;
+    } catch (err) {
+      this._readings = [];
+      this._error = String(err.message || err);
+    }
+    this._render();
+  }
+
+  async _delete(ts) {
+    try {
+      await this._hass.callService("beurer_ble", "delete_blood_pressure_reading", {
+        person: this._config.person,
+        timestamp: ts,
+      });
+    } catch (err) {
+      this._error = String(err.message || err);
+    }
+    this._ask = null;
+    await this._load();
+  }
+
+  _render() {
+    if (!this._hass || this._readings === null) return;
+    this._limitsKey = JSON.stringify(this._limits());
+    const root = this.shadowRoot;
+    root.innerHTML = "";
+    root.append(el("style", { text: BP_STYLE }));
+    const card = el("ha-card");
+    root.append(card);
+    if (this._error) card.append(el("div", { class: "msg", text: this._error }));
+    card.append(this._chart());
+    card.append(this._list());
+  }
+
+  _fmt(ts, opts) {
+    return new Date(ts * 1000).toLocaleString(this._hass.language || undefined, opts);
+  }
+
+  _chart() {
+    const days = Number(this._config.days) || 30;
+    const t1 = Date.now() / 1000, t0 = t1 - days * 86400;
+    const pts = this._readings.filter((r) => r.timestamp >= t0).slice().reverse();
+    const box = el("div", { class: "chart" }, [
+      el("div", { class: "legend" }, [
+        el("span", { class: "sys", text: this._t("sys") }),
+        el("span", { class: "dia", text: this._t("dia") }),
+        el("span", { class: "range", text: `${days} ${this._lang === "de" ? "Tage" : "days"}` }),
+      ]),
+    ]);
+    if (!pts.length) {
+      box.append(el("div", { class: "msg", text: this._t("nochart") }));
+      return box;
+    }
+    const W = 600, H = 190, L = 34, R = 8, T = 8, B = 20;
+    const vals = pts.flatMap((p) => [p.systolic, p.diastolic]);
+    const lim = this._limits();
+    let lo = Math.min(...vals, 60), hi = Math.max(...vals, 150);
+    lo = Math.floor((lo - 5) / 10) * 10; hi = Math.ceil((hi + 5) / 10) * 10;
+    const x = (t) => L + ((t - t0) / (t1 - t0)) * (W - L - R);
+    const y = (v) => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
+    const s = svg("svg", { viewBox: `0 0 ${W} ${H}` });
+    for (let v = lo; v <= hi; v += 20) {
+      s.append(svg("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), class: "grid" }));
+      const tx = svg("text", { x: L - 5, y: y(v) + 4, class: "axis", "text-anchor": "end" });
+      tx.textContent = v;
+      s.append(tx);
+    }
+    for (const [k, cls] of [["sys_elevated", "lim-sys"], ["dia_elevated", "lim-dia"]]) {
+      if (lim[k] !== null && lim[k] !== undefined && lim[k] > lo && lim[k] < hi) {
+        s.append(svg("line", { x1: L, x2: W - R, y1: y(lim[k]), y2: y(lim[k]), class: `lim ${cls}` }));
+      }
+    }
+    for (const [t, anchor] of [[t0, "start"], [t1, "end"]]) {
+      const tx = svg("text", { x: x(t), y: H - 5, class: "axis", "text-anchor": anchor });
+      tx.textContent = this._fmt(t, { day: "2-digit", month: "2-digit" });
+      s.append(tx);
+    }
+    for (const [key, cls] of [["systolic", "sys"], ["diastolic", "dia"]]) {
+      if (pts.length > 1) {
+        s.append(svg("polyline", { points: pts.map((p) => `${x(p.timestamp)},${y(p[key])}`).join(" "), class: `line ${cls}` }));
+      }
+      for (const p of pts) {
+        const c = svg("circle", { cx: x(p.timestamp), cy: y(p[key]), r: 4, class: `dot ${cls}` });
+        const title = svg("title");
+        title.textContent = `${this._fmt(p.timestamp, { dateStyle: "short", timeStyle: "short" })}: ${p.systolic}/${p.diastolic}`;
+        c.append(title);
+        s.append(c);
+      }
+    }
+    box.append(s);
+    return box;
+  }
+
+  _list() {
+    const list = el("div", { class: "list" });
+    if (!this._readings.length) {
+      list.append(el("div", { class: "msg", text: this._t("none") }));
+      return list;
+    }
+    for (const r of this._readings.slice(0, this._shown)) {
+      const lvl = this._level(r);
+      const hints = [r.irregular_pulse && this._t("irr"), r.body_movement && this._t("mov"), r.cuff_fit_ok === false && this._t("cuff")].filter(Boolean);
+      const row = el("div", { class: "row" }, [
+        el("div", { class: "when", text: this._fmt(r.timestamp, { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) }),
+        el("div", { class: `bp lvl${lvl}`, text: `${r.systolic}/${r.diastolic}` }),
+        el("div", { class: "pulse", text: r.pulse !== undefined && r.pulse !== null ? `${this._t("pulse")} ${r.pulse}` : "" }),
+        el("button", { class: "del", title: this._t("del"), "aria-label": this._t("del"), onclick: () => { this._ask = r.timestamp; this._render(); } }, [el("ha-icon", { icon: "mdi:trash-can-outline" })]),
+      ]);
+      list.append(row);
+      if (hints.length) list.append(el("div", { class: "hint", text: hints.join(" · ") }));
+      if (this._ask === r.timestamp) {
+        list.append(el("div", { class: "ask" }, [
+          el("span", { text: this._t("ask") }),
+          el("button", { class: "yes", text: this._t("yes"), onclick: () => this._delete(r.timestamp) }),
+          el("button", { class: "no", text: this._t("no"), onclick: () => { this._ask = null; this._render(); } }),
+        ]));
+      }
+    }
+    if (this._readings.length > this._shown) {
+      list.append(el("button", { class: "more", text: this._t("more"), onclick: () => { this._shown += Number(this._config.rows) || 20; this._render(); } }));
+    }
+    return list;
+  }
+}
+
+const BP_STYLE = `
+  ha-card { padding: 14px 16px; }
+  .chart svg { width: 100%; height: auto; display: block; }
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--secondary-text-color); margin-bottom: 6px; }
+  .legend .sys::before, .legend .dia::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
+  .legend .sys::before { background: var(--bp-sys-color, var(--primary-color)); }
+  .legend .dia::before { background: var(--bp-dia-color, var(--info-color, #89c5da)); }
+  .legend .range { margin-left: auto; }
+  .grid { stroke: var(--divider-color); stroke-width: 1; }
+  .lim { stroke-width: 1; stroke-dasharray: 4 4; opacity: .55; }
+  .lim-sys { stroke: var(--bp-sys-color, var(--primary-color)); }
+  .lim-dia { stroke: var(--bp-dia-color, var(--info-color, #89c5da)); }
+  .axis { fill: var(--secondary-text-color); font-size: 11px; }
+  .line { fill: none; stroke-width: 2; }
+  .line.sys, .dot.sys { stroke: var(--bp-sys-color, var(--primary-color)); }
+  .line.dia, .dot.dia { stroke: var(--bp-dia-color, var(--info-color, #89c5da)); }
+  .dot.sys { fill: var(--bp-sys-color, var(--primary-color)); }
+  .dot.dia { fill: var(--bp-dia-color, var(--info-color, #89c5da)); }
+  .list { margin-top: 12px; border-top: 1px solid var(--divider-color); }
+  .row { display: grid; grid-template-columns: 1fr auto auto 40px; gap: 10px; align-items: center; min-height: 44px; border-bottom: 1px solid var(--divider-color); }
+  .when { font-size: 13px; color: var(--secondary-text-color); }
+  .bp { font-size: 17px; text-align: right; }
+  .lvl0 { color: var(--bp-ok-color, #4caf50); }
+  .lvl1 { color: var(--bp-warn-color, #fdd835); }
+  .lvl2 { color: var(--bp-bad-color, #ff5c5c); font-weight: 700; }
+  .pulse { font-size: 13px; color: var(--secondary-text-color); min-width: 60px; text-align: right; }
+  button { font: inherit; cursor: pointer; }
+  .del { background: none; border: 0; color: var(--secondary-text-color); width: 40px; height: 40px; border-radius: 12px; }
+  .del:hover { color: var(--error-color, #ff5c5c); background: rgba(255,92,92,.08); }
+  .hint { font-size: 12px; color: var(--bp-warn-color, #fdd835); padding: 2px 0 6px; }
+  .ask { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 8px 0 10px; font-size: 13px; }
+  .ask .yes { background: rgba(255,92,92,.15); color: var(--bp-bad-color, #ff5c5c); border: 1px solid rgba(255,92,92,.4); border-radius: 12px; padding: 8px 12px; min-height: 40px; }
+  .ask .no { background: none; color: var(--secondary-text-color); border: 1px solid var(--divider-color); border-radius: 12px; padding: 8px 12px; min-height: 40px; }
+  .more { margin-top: 10px; background: none; border: 1px solid var(--divider-color); color: var(--primary-color); border-radius: 12px; padding: 8px 12px; min-height: 40px; }
+  .msg { color: var(--secondary-text-color); font-size: 13px; padding: 8px 0; }
+`;
+
+if (!customElements.get("beurer-ble-bp-card")) customElements.define("beurer-ble-bp-card", BeurerBleBpCard);
+
 window.customCards = window.customCards || [];
 if (!window.customCards.some((c) => c.type === "beurer-ble-card")) {
   window.customCards.push({
@@ -804,6 +1041,14 @@ if (!window.customCards.some((c) => c.type === "beurer-ble-stats-card")) {
     type: "beurer-ble-stats-card",
     name: "Beurer BLE Statistik",
     description: "Tabelle der letzten Messungen (Gewicht, Blutdruck) mit CSV- und PDF-Export",
+    preview: false,
+  });
+}
+if (!window.customCards.some((c) => c.type === "beurer-ble-bp-card")) {
+  window.customCards.push({
+    type: "beurer-ble-bp-card",
+    name: "Beurer BLE Blutdruck",
+    description: "Blutdruck einer Person: Verlauf und Liste, einzelne Messungen löschbar",
     preview: false,
   });
 }

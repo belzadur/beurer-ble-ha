@@ -53,3 +53,21 @@ delete_scale_user:
       example: JOH
       selector:
         text:
+
+delete_blood_pressure_reading:
+  fields:
+    person:
+      required: true
+      example: person.jane
+      selector:
+        text:
+    timestamp:
+      example: 1796752506
+      selector:
+        number:
+          mode: box
+    before:
+      example: 1796684400
+      selector:
+        number:
+          mode: box

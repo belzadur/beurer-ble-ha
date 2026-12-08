@@ -46,6 +46,19 @@ DELETE_USER_SCHEMA = vol.Schema(
 )
 
 
+SERVICE_DELETE_READING = "delete_blood_pressure_reading"
+DELETE_READING_SCHEMA = vol.All(
+    vol.Schema(
+        {
+            vol.Required("person"): cv.string,
+            vol.Exclusive("timestamp", "which"): vol.Coerce(int),
+            vol.Exclusive("before", "which"): vol.Coerce(int),
+        }
+    ),
+    cv.has_at_least_one_key("timestamp", "before"),
+)
+
+
 def _sanitas_coordinator(hass: HomeAssistant, entry_id: str, what: str) -> BeurerCoordinator:
     entry = hass.config_entries.async_get_entry(entry_id)
     if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
@@ -82,6 +95,26 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         coordinator.pending_delete.add(call.data["user"].strip().upper())
 
     hass.services.async_register(DOMAIN, SERVICE_DELETE_USER, _delete_user, DELETE_USER_SCHEMA)
+
+    async def _delete_reading(call: ServiceCall) -> None:
+        person = call.data["person"]
+        found = False
+        for entry in hass.config_entries.async_entries(DOMAIN):
+            if entry.state is not ConfigEntryState.LOADED:
+                continue
+            coordinator: BeurerCoordinator = entry.runtime_data
+            for pid in list(coordinator.history):
+                owner = "guest" if pid == "guest" else coordinator.ha_person(pid)
+                if owner == person and await coordinator.async_delete_readings(
+                    pid, call.data.get("timestamp"), call.data.get("before")
+                ):
+                    found = True
+        if not found:
+            raise ServiceValidationError("Messung nicht gefunden")
+
+    hass.services.async_register(
+        DOMAIN, SERVICE_DELETE_READING, _delete_reading, DELETE_READING_SCHEMA
+    )
     return True
 
 
