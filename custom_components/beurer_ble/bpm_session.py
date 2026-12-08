@@ -62,7 +62,9 @@ def parse_bp_measurement(data: bytes, tz: tzinfo | None) -> tuple[int | None, in
         off += 2
     user = None
     if flags & 0x08 and len(data) > off:
-        user = data[off]
+        # Standard User ID: an index from 0 (0 = user 1), 0xFF = unknown user
+        # (Bluetooth Blood Pressure Service). Seen on the BM 57: 0 = user 1, 1 = user 2.
+        user = data[off] + 1 if data[off] != 0xFF else None
         off += 1
     elif flags & 0x40 and len(data) > off:
         # Beurer extension (seen on the BM 85): flag bit 6 = one byte user index,
@@ -105,7 +107,7 @@ class BPMSession(BaseSession):
         if tag != "bp" or (parsed := parse_bp_measurement(data, self._tz)) is None:
             return
         user, ts, values = parsed
-        pid = str(user) if user not in (None, 0, 0xFF) else "1"
+        pid = str(user) if user is not None else "1"
         self.persons.setdefault(pid, f"Benutzer {pid}")
         # Keep the device timestamp as given (it may be wrong); the coordinator
         # decides what is new by content and order, not by this clock.

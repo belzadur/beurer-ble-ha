@@ -87,7 +87,8 @@ def bp_packet(sys_, dia, mean, dt, pulse, user, status, swap_pulse=False):
     p += struct.pack(">H" if swap_pulse else "<H", pulse) + bytes([user]) + struct.pack("<H", status)
     return p
 from datetime import timezone
-u, ts, v = bpm.parse_bp_measurement(bp_packet(128, 84, 99, (2026, 11, 27, 8, 30, 0), 66, 2, 0x0004, swap_pulse=True), timezone.utc)
+# standard User ID is an index from 0: byte 1 = user 2
+u, ts, v = bpm.parse_bp_measurement(bp_packet(128, 84, 99, (2026, 11, 27, 8, 30, 0), 66, 1, 0x0004, swap_pulse=True), timezone.utc)
 assert u == 2 and v["systolic"] == 128 and v["diastolic"] == 84 and v["pulse"] == 66 and v["irregular_pulse"], v
 assert ts == 1795768200, ts
 print("bp parse OK", v)
@@ -119,8 +120,8 @@ class FakeBM85(FakeGatt):
         super().__init__([Svc(U(0x1810), [U(0x2A35), U(0x2A08)]), Svc(U(0x180F), [U(0x2A19)])])
     async def start_notify(self, char, cb):
         await super().start_notify(char, cb)
-        self.send(U(0x2A35), bp_packet(120, 80, 93, (2026, 11, 26, 7, 0, 0), 70, 1, 0, swap_pulse=True))
-        self.send(U(0x2A35), bp_packet(131, 86, 101, (2026, 11, 27, 7, 5, 0), 72, 1, 0, swap_pulse=True))
+        self.send(U(0x2A35), bp_packet(120, 80, 93, (2026, 11, 26, 7, 0, 0), 70, 0, 0, swap_pulse=True))
+        self.send(U(0x2A35), bp_packet(131, 86, 101, (2026, 11, 27, 7, 5, 0), 72, 0, 0, swap_pulse=True))
 
 async def test_bpm():
     s = bpm.BPMSession(FakeBM85(), timezone.utc)
@@ -239,6 +240,16 @@ assert u == 2 and v["systolic"] == 115 and v["pulse"] == 64 and v["status_raw"] 
 u, ts, v = bpm.parse_bp_measurement(bytes.fromhex("56870 05e00000020 08041b0e310000510000 04".replace(" ", "")), timezone.utc)
 assert u == 1 and v["irregular_pulse"] is True and v["status_raw"] == 4, (u, v)
 print("real BM85 frame OK")
+
+# ---------------------------------------------------------------- real BM 57 frames (2026-12-08)
+# Standard User ID (flag 0x08) from 0: byte 00 = user 1, byte 01 = user 2.
+u, ts, v = bpm.parse_bp_measurement(bytes.fromhex("1e7b004e005d00ea070c081217384f00000000"), timezone.utc)
+assert u == 1 and (v["systolic"], v["diastolic"], v["pulse"]) == (123, 78, 79), (u, v)
+u, ts, v = bpm.parse_bp_measurement(bytes.fromhex("1e74004f005b00ea070c08121b145000010000"), timezone.utc)
+assert u == 2 and (v["systolic"], v["diastolic"], v["pulse"]) == (116, 79, 80), (u, v)
+u, ts, v = bpm.parse_bp_measurement(bytes.fromhex("1e7b004e005d00ea070c081217384f00ff0000"), timezone.utc)
+assert u is None, u  # 0xFF = unknown user
+print("real BM57 frame OK")
 
 # ---------------------------------------------------------------- delete a scale user
 class FakeScaleTwoUsers(FakeScale):
