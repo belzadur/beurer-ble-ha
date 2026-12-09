@@ -294,51 +294,64 @@ async def delete_test():
     print("delete user OK")
 asyncio.run(delete_test())
 
-# Beurer PO 60 (protocol after Shreyan1's MIT reader; frames built from it, not captured from a device)
+# Beurer PO 60: notifications captured from a real device (09.12.2026, debug log)
 po60 = load("po60_session")
+PO60_CAPTURE = """
+e0 05 17 00 17 00 13
+e9 00 13 01 01 00 00 1a 13 01 01 00 01 08 00 00 2b 63 5d 5f
+55 51 52 78 e9 01 1a 06 11 0d 24 0b 1a 06 11 0d 24 23 00 00
+19 62 5e 5f 53 51 51 09 e9 02 1a 06 11 0f 1f 25 1a 06 11 0f
+1f 2e 00 00 0a 61 60 60 4e 4e 4e 11 e9 03 1a 06 11 0f 1f 3a
+1a 06 11 0f 20 06 00 00 09 5f 5d 5d 4d 4c 4c 72 e9 04 1a 06
+11 12 0d 08 1a 06 11 12 0d 11 00 00 0a 62 61 61 4f 4d 4e 3e
+e9 05 1a 06 11 12 17 38 1a 06 11 12 18 0d 00 00 12 5a 5a 5a
+56 56 56 0a e9 06 1a 06 11 12 18 2b 1a 06 11 12 19 0a 00 00
+1c 5d 55 5b 5b 5b 5b 15 e9 07 1a 06 11 12 1c 0b 1a 06 11 12
+1c 11 00 00 07 61 61 61 54 53 53 6e e9 08 1a 06 11 12 33 2a
+1a 06 11 12 35 15 00 00 64 60 5a 5b 4e 4a 4b 7a e9 09 1a 06
+11 15 0d 38 1a 06 11 15 0e 19 00 00 1e 62 5d 5f 4d 4a 4b 08
+"""
+PO60_NOTES = [bytes.fromhex(l) for l in PO60_CAPTURE.strip().splitlines()]
 class _Char:
     def __init__(self, uuid, props): self.uuid=uuid; self.properties=props
 class _Svc:
     def __init__(self, chars): self.characteristics=chars
 class FakePO60:
-    """Sends two records: the first split over two notifications (20 bytes + pulse), the second in one."""
-    def __init__(self):
-        self.cb=None; self.writes=[]
+    """Answers page 0 with the captured stream; repeat_page: answers every page with it."""
+    def __init__(self, repeat_page=False):
+        self.cb=None; self.writes=[]; self.repeat_page=repeat_page
         self.services=[_Svc([_Char(po60.CHR_WRITE, ["write"]), _Char(po60.CHR_NOTIFY, ["notify"])])]
     async def start_notify(self, char, cb): self.cb=cb
     async def write_gatt_char(self, char, data, response=True):
         self.writes.append(bytes(data))
-        if bytes(data)==po60.CMD_READ:
-            def rec(y,mo,d,h,mi,s,spo2,pr):
-                b=bytearray(23); b[0]=0xE9; b[1]=0x01
-                b[8:14]=bytes([y-2000,mo,d,h,mi,s]); b[17:20]=bytes(spo2); b[20:23]=bytes(pr); return bytes(b)
-            r1=rec(2026,12,9,19,25,10,[98,93,96],[80,66,72])
-            r2=rec(2026,12,9,20,1,0,[99,97,98],[75,70,73])
+        if bytes(data)==po60.CMD_READ or (self.repeat_page and data[0]==0x99):
             loop=asyncio.get_running_loop()
-            for f in (r1[:20], r1[20:], r2): loop.call_soon(self.cb, None, bytearray(f))
+            for f in PO60_NOTES: loop.call_soon(self.cb, None, bytearray(f))
 async def po60_test():
     from datetime import timezone
-    fake=FakePO60()
-    s=po60.PO60Session(fake, timezone.utc)
-    s._log_services=lambda: None
-    await s._notify_with_pairing(fake.services[0].characteristics[1], "ox")
-    await fake.write_gatt_char(None, po60.CMD_READ)
-    await s._drain(s._handle, idle=0.2, total=1)
-    s._collect()
-    ms=s.measurements["1"]
-    assert len(ms)==2, ms
-    assert ms[0]["spo2"]==96 and ms[0]["spo2_min"]==93 and ms[0]["spo2_max"]==98, ms[0]
-    assert ms[0]["pulse_ox"]==72 and ms[0]["pulse_ox_min"]==66, ms[0]
-    assert ms[1]["device_ts"]==1796846460 and ms[1]["spo2"]==98, ms[1]
-    # full run: both commands, start first
-    fake=FakePO60(); s=po60.PO60Session(fake, timezone.utc); s._log_services=lambda: None
-    po60.asyncio.sleep=(lambda orig: (lambda t: orig(0)))(asyncio.sleep)
-    s._drain=(lambda orig: (lambda h, idle, total: orig(h, 0.2, 1)))(s._drain)
-    await s.run(0)
-    assert fake.writes==[po60.CMD_START, po60.CMD_READ], fake.writes
-    assert len(s.measurements["1"])==2
-    # rubbish is ignored
-    assert po60.parse_record(bytes([0xE9])+bytes(22), timezone.utc) is None
+    assert po60.CMD_START==bytes([0x90,0x05,0x15]) and po60.CMD_READ==bytes([0x99,0x00,0x19])
+    frames, rejected = po60.split_frames(PO60_NOTES)
+    assert not rejected, rejected
+    assert [f[0] for f in frames]==[0xE0]+[0xE9]*10 and all(len(f)==24 for f in frames[1:])
+    for orig in (False, True):
+        fake=FakePO60(repeat_page=orig); s=po60.PO60Session(fake, timezone.utc); s._log_services=lambda: None
+        po60.asyncio.sleep=(lambda o: (lambda t: o(0)))(asyncio.sleep)
+        s._drain=(lambda o: (lambda h, idle, total: o(h, 0.2, 1)))(s._drain)
+        await s.run(0)
+        # page 0 brings 10, page 1 brings nothing new (silence or the same page again): stop
+        assert fake.writes==[po60.CMD_START, po60.CMD_READ, bytes([0x99,0x01,0x1A])], fake.writes
+        ms=s.measurements["1"]
+        assert len(ms)==10, ms
+    last=max(ms, key=lambda m: m["device_ts"])
+    assert (last["spo2_max"], last["spo2_min"], last["spo2"])==(98, 93, 95), last
+    assert (last["pulse_ox_max"], last["pulse_ox_min"], last["pulse_ox"])==(77, 74, 75), last
+    from datetime import datetime
+    assert datetime.fromtimestamp(last["device_ts"], timezone.utc)==datetime(2026,6,17,21,14,25,tzinfo=timezone.utc)
+    m5=ms[5]; assert (m5["spo2"], m5["pulse_ox"])==(90, 86), m5
+    # a broken checksum is rejected, not misread
+    bad=bytearray(PO60_NOTES[1]); bad[17]^=1
+    assert po60.split_frames([bad, PO60_NOTES[2][:4]])[0]==[]
+    assert po60.parse_record(bytes([0xE9])+bytes(23), timezone.utc) is None
     assert devices.identify(None, ["0000ff12-0000-1000-8000-00805f9b34fb"], [0x0611]).model=="PO60"
     assert devices.identify(None, ["0000ff12-0000-1000-8000-00805f9b34fb"], [0x004C]) is None
     assert devices.identify("PO60").family==devices.FAMILY_OXIMETER
