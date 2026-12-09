@@ -32,11 +32,11 @@ from .const import (
     CONF_PERSONS,
     DOMAIN,
 )
-from .devices import FAMILY_BPM, FAMILY_STANDARD, DeviceModel, identify
+from .devices import FAMILY_BPM, FAMILY_OXIMETER, FAMILY_STANDARD, DeviceModel, identify
 
 
 def _model_of(info: BluetoothServiceInfoBleak) -> DeviceModel | None:
-    return identify(info.name, info.service_uuids)
+    return identify(info.name, info.service_uuids, list(info.manufacturer_data))
 
 
 class BeurerConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -59,6 +59,9 @@ class BeurerConfigFlow(ConfigFlow, domain=DOMAIN):
         model = _model_of(info)
         assert model is not None
         name = info.name or model.model
+        if model.family == FAMILY_OXIMETER and (not info.name or info.name == info.address):
+            # Advertises without a name: HA shows the address instead.
+            name = f"Beurer {model.model}"
         return self.async_create_entry(
             title=f"Beurer {model.model}" if not name.lower().startswith(("beurer", "sanitas")) else name,
             data={
@@ -150,7 +153,7 @@ class BeurerOptionsFlow(OptionsFlow):
             }
             if family == FAMILY_STANDARD:
                 data[CONF_CONSENT] = user_input.get(CONF_CONSENT, "")
-            if family != FAMILY_BPM:
+            if family not in (FAMILY_BPM, FAMILY_OXIMETER):
                 data[CONF_AUTO_ASSIGN] = user_input.get(CONF_AUTO_ASSIGN, True)
             data[CONF_KEEP_DAYS] = int(user_input.get(CONF_KEEP_DAYS, 0))
             return self.async_create_entry(data=data)
@@ -160,7 +163,7 @@ class BeurerOptionsFlow(OptionsFlow):
             schema[
                 vol.Optional(field, description={"suggested_value": current.get(pid)})
             ] = EntitySelector(EntitySelectorConfig(domain="person"))
-        if family != FAMILY_BPM:
+        if family not in (FAMILY_BPM, FAMILY_OXIMETER):
             schema[
                 vol.Optional(CONF_AUTO_ASSIGN, default=entry.options.get(CONF_AUTO_ASSIGN, True))
             ] = bool

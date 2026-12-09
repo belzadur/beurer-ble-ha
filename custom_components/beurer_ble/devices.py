@@ -12,8 +12,12 @@ from .gatt import uuid16
 FAMILY_SANITAS = "sanitas"  # BF700/BF710/BF800 proprietary protocol
 FAMILY_STANDARD = "standard"  # Weight Scale + Body Composition + User Data profiles
 FAMILY_BPM = "bpm"  # Blood Pressure profile
+FAMILY_OXIMETER = "oximeter"  # Beurer PO 60, own protocol (po60_session.py)
 
 SVC_BLOOD_PRESSURE = uuid16(0x1810)
+# The PO 60 advertises without a name: service 0xFF12 and manufacturer id 0x0611.
+SVC_PO60 = uuid16(0xFF12)
+MANUFACTURER_PO60 = 0x0611
 
 
 @dataclass(frozen=True)
@@ -61,12 +65,22 @@ _SANITAS = (
     ("aicdscale1", "Crane / AICDSCALE1"),
 )
 
+_PO60_NAME = re.compile(r"^(beurer\s*)?po\s?-?60", re.IGNORECASE)
 _BPM_NAME = re.compile(r"^(beurer\s*)?(bm|bc)\s?-?\d{2}", re.IGNORECASE)
 
 
-def identify(name: str | None, service_uuids: list[str] | None = None) -> DeviceModel | None:
+def identify(
+    name: str | None,
+    service_uuids: list[str] | None = None,
+    manufacturer_ids: list[int] | None = None,
+) -> DeviceModel | None:
     """Return the device model for an advertisement, or None if unsupported."""
     lname = (name or "").lower()
+    if _PO60_NAME.match(lname.strip()) or (
+        SVC_PO60 in [u.lower() for u in service_uuids or []]
+        and MANUFACTURER_PO60 in (manufacturer_ids or [])
+    ):
+        return DeviceModel(FAMILY_OXIMETER, "PO60")
     for key, model in _STANDARD:
         if key in lname:
             return model

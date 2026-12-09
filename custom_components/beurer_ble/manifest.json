@@ -101,6 +101,11 @@
     {
       "service_uuid": "00001810-0000-1000-8000-00805f9b34fb",
       "connectable": true
+    },
+    {
+      "service_uuid": "0000ff12-0000-1000-8000-00805f9b34fb",
+      "manufacturer_id": 1553,
+      "connectable": true
     }
   ],
   "codeowners": [],
@@ -115,5 +120,5 @@
   "integration_type": "device",
   "iot_class": "local_push",
   "requirements": [],
-  "version": "1.0.7.1"
+  "version": "1.0.7.2"
 }

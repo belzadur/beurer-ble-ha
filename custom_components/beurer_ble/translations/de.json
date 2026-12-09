@@ -97,6 +97,24 @@
           "description": "Alle Messungen älter als dieser Unix-Zeitstempel löschen (statt Zeitpunkt)."
         }
       }
+    },
+    "delete_oximeter_reading": {
+      "name": "Pulsoximeter-Messung löschen",
+      "description": "Löscht eine einzelne Messung des Pulsoximeters einer Person (zum Beispiel eine Messung von jemand anderem). Sie kommt nicht wieder, wenn das Gerät seinen Speicher erneut sendet.",
+      "fields": {
+        "person": {
+          "name": "Person",
+          "description": "HA-Person, oder guest."
+        },
+        "timestamp": {
+          "name": "Zeitpunkt",
+          "description": "Zeitpunkt der Messung als Unix-Zeitstempel (Sekunden)."
+        },
+        "before": {
+          "name": "Vor",
+          "description": "Alle Messungen älter als dieser Unix-Zeitstempel löschen (statt Zeitpunkt)."
+        }
+      }
     }
   },
   "selector": {
