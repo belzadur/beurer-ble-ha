@@ -17,9 +17,11 @@ the checksum (sum of the bytes before it & 0x7F). Commands follow the same rule.
         duration (3), SpO2 max/min/average, pulse max/min/average, checksum.
         Time bytes: year since 2000, month, day, hour, minute, second.
 
-One read command returned 10 measurements. Whether the device keeps more and
-sends them on 0x99 <page> is not documented: the session asks for the next page
-as long as the previous one brought new measurements, and stops otherwise.
+Paging, as captured from the same device: the info frame's payload holds the
+number of stored measurements twice (05 18 00 18 00 = 24). 0x99 0x00 returns
+the first 10 measurements, 0x99 0x01 the next 10; 0x99 0x02 only repeated the
+previous page. So the session sends 0x99 0x00 once and then 0x99 0x01 until it
+has as many measurements as announced or a page brings nothing new.
 
 The device has no user memory: every record belongs to device person "1".
 """
@@ -147,7 +149,7 @@ class PO60Session(BaseSession):
             for page in range(MAX_PAGES):
                 before = len(seen)
                 await self._client.write_gatt_char(
-                    write, command(0x99, page), response=response
+                    write, command(0x99, 0 if page == 0 else 1), response=response
                 )
                 await self._drain(self._handle, idle=5, total=60)
                 seen.update(
@@ -156,12 +158,20 @@ class PO60Session(BaseSession):
                 _LOGGER.debug(
                     "PO 60 page %d: %d new measurement(s)", page, len(seen) - before
                 )
-                if len(seen) == before:
+                total = self._announced()
+                if len(seen) == before or (total is not None and len(seen) >= total):
                     break
         except ScaleDisconnected:
             _LOGGER.debug("PO 60 disconnected after sending")
         finally:
             self._collect()
+
+    def _announced(self) -> int | None:
+        """Number of stored measurements from the info frame (0xE0), if seen."""
+        for frame in split_frames(self._chunks)[0]:
+            if frame[0] == 0xE0 and len(frame) >= 5:
+                return frame[2] | (frame[3] << 7)
+        return None
 
     def _collect(self) -> None:
         frames, rejected = split_frames(self._chunks)
