@@ -311,37 +311,75 @@ e9 05 1a 06 11 12 17 38 1a 06 11 12 18 0d 00 00 12 5a 5a 5a
 1a 06 11 12 35 15 00 00 64 60 5a 5b 4e 4a 4b 7a e9 09 1a 06
 11 15 0d 38 1a 06 11 15 0e 19 00 00 1e 62 5d 5f 4d 4a 4b 08
 """
+PO60_PAGE1 = """
+e9 00 1a 06 1a 08 1b 0d 1a 06 1a 08 1b 1e 00 00 12 62 61 61
+4c 4b 4b 66 e9 01 1a 06 1d 09 14 0b 1a 06 1d 09 14 15 00 00
+0b 60 5f 5f 4e 4c 4d 4e e9 02 1a 07 13 13 0b 21 1a 07 13 13
+0b 38 00 00 18 62 62 62 4b 48 49 02 e9 03 1a 09 19 13 33 08
+1a 09 19 13 33 0e 00 00 07 63 63 63 49 49 49 11 e9 04 1a 09
+19 13 35 1e 1a 09 19 13 35 21 00 00 04 60 60 60 4a 49 49 34
+e9 05 1a 09 19 13 36 1e 1a 09 19 13 36 30 00 00 13 52 52 52
+45 45 45 1e e9 06 1a 0b 19 12 2c 0c 1a 0b 19 12 2c 23 38 00
+18 3d 3c 3c 1f 10 11 5b e9 07 1a 0b 19 12 2c 36 1a 0b 19 12
+2d 05 00 00 0c 61 60 60 48 48 48 29 e9 08 1a 0c 07 12 22 20
+1a 0c 07 12 23 14 00 00 31 63 5e 60 4f 4d 4d 23 e9 09 1a 0c
+09 14 19 09 1a 0c 09 14 19 16 00 00 0e 63 63 63 4d 4b 4b 63
+"""
 PO60_NOTES = [bytes.fromhex(l) for l in PO60_CAPTURE.strip().splitlines()]
 class _Char:
     def __init__(self, uuid, props): self.uuid=uuid; self.properties=props
 class _Svc:
     def __init__(self, chars): self.characteristics=chars
+def _po60_rec(i, y, mo, d, h, mi, s, spo2, pr):
+    b = bytearray([0xE9, i, y-2000, mo, d, h, mi, s, y-2000, mo, d, h, mi, s, 0, 0, 5, *spo2, *pr])
+    return bytes(b + bytes([sum(b) & 0x7F]))
 class FakePO60:
-    """Answers page 0 with the captured stream; repeat_page: answers every page with it."""
-    def __init__(self, repeat_page=False):
-        self.cb=None; self.writes=[]; self.repeat_page=repeat_page
+    """Real device behaviour: 99 00 -> info + first 10, each 99 01 -> next page (or the last one again)."""
+    def __init__(self, extra=()):
+        self.cb=None; self.writes=[]
+        hdr=bytes([0xE0,0x05,20+len(extra),0,20+len(extra),0]); hdr+=bytes([sum(hdr)&0x7F])
+        p0=[hdr]+[bytes.fromhex(l) for l in PO60_CAPTURE.strip().splitlines()[1:]]
+        p1=[bytes.fromhex(l) for l in PO60_PAGE1.strip().splitlines()]
+        stream=b"".join(extra); p2=[stream[i:i+20] for i in range(0, len(stream), 20)]
+        self.pages=[p0, p1] + ([p2] if extra else []); self.at=0
         self.services=[_Svc([_Char(po60.CHR_WRITE, ["write"]), _Char(po60.CHR_NOTIFY, ["notify"])])]
     async def start_notify(self, char, cb): self.cb=cb
     async def write_gatt_char(self, char, data, response=True):
-        self.writes.append(bytes(data))
-        if bytes(data)==po60.CMD_READ or (self.repeat_page and data[0]==0x99):
-            loop=asyncio.get_running_loop()
-            for f in PO60_NOTES: loop.call_soon(self.cb, None, bytearray(f))
+        data=bytes(data); self.writes.append(data)
+        if data[0]!=0x99: return
+        if data[1]==0: self.at=0
+        elif data[1]==1: self.at=min(self.at+1, len(self.pages)-1)
+        loop=asyncio.get_running_loop()
+        for f in self.pages[self.at]: loop.call_soon(self.cb, None, bytearray(f))
 async def po60_test():
     from datetime import timezone
     assert po60.CMD_START==bytes([0x90,0x05,0x15]) and po60.CMD_READ==bytes([0x99,0x00,0x19])
     frames, rejected = po60.split_frames(PO60_NOTES)
     assert not rejected, rejected
     assert [f[0] for f in frames]==[0xE0]+[0xE9]*10 and all(len(f)==24 for f in frames[1:])
-    for orig in (False, True):
-        fake=FakePO60(repeat_page=orig); s=po60.PO60Session(fake, timezone.utc); s._log_services=lambda: None
-        po60.asyncio.sleep=(lambda o: (lambda t: o(0)))(asyncio.sleep)
-        s._drain=(lambda o: (lambda h, idle, total: o(h, 0.2, 1)))(s._drain)
-        await s.run(0)
-        # page 0 brings 10, page 1 brings nothing new (silence or the same page again): stop
-        assert fake.writes==[po60.CMD_START, po60.CMD_READ, bytes([0x99,0x01,0x1A])], fake.writes
-        ms=s.measurements["1"]
-        assert len(ms)==10, ms
+    NEXT=bytes([0x99,0x01,0x1A])
+    po60.asyncio.sleep=(lambda o: (lambda t: o(0)))(asyncio.sleep)
+    # 20 stored: page 0, page 1, stop (count reached)
+    fake=FakePO60(); s=po60.PO60Session(fake, timezone.utc); s._log_services=lambda: None
+    s._drain=(lambda o: (lambda h, idle, total: o(h, 0.2, 1)))(s._drain)
+    await s.run(0)
+    assert fake.writes==[po60.CMD_START, po60.CMD_READ, NEXT], fake.writes
+    assert len(s.measurements["1"])==20
+    # 22 stored: a third page with 2
+    extra=(_po60_rec(0,2026,12,9,22,0,5,[97,95,96],[80,78,79]), _po60_rec(1,2026,12,9,22,3,0,[98,96,97],[76,74,75]))
+    fake=FakePO60(extra); s=po60.PO60Session(fake, timezone.utc); s._log_services=lambda: None
+    s._drain=(lambda o: (lambda h, idle, total: o(h, 0.2, 1)))(s._drain)
+    await s.run(0)
+    assert fake.writes==[po60.CMD_START, po60.CMD_READ, NEXT, NEXT], fake.writes
+    ms=s.measurements["1"]; assert len(ms)==22, len(ms)
+    newest=max(ms, key=lambda m: m["device_ts"]); assert newest["spo2"]==97 and newest["pulse_ox"]==75, newest
+    # header lies (says 30): stops when a page repeats
+    s2=po60.PO60Session(FakePO60(extra), timezone.utc); s2._log_services=lambda: None
+    s2._client.pages[0][0]=bytes([0xE0,5,30,0,30,0,(0xE0+5+30+30)&0x7F])
+    s2._drain=(lambda o: (lambda h, idle, total: o(h, 0.2, 1)))(s2._drain)
+    await s2.run(0); assert len(s2.measurements["1"])==22
+    ms=[m for m in ms if m["device_ts"] < newest["device_ts"]-1000]
+    ms=sorted(ms, key=lambda m: m["device_ts"])[:10]
     last=max(ms, key=lambda m: m["device_ts"])
     assert (last["spo2_max"], last["spo2_min"], last["spo2"])==(98, 93, 95), last
     assert (last["pulse_ox_max"], last["pulse_ox_min"], last["pulse_ox"])==(77, 74, 75), last
