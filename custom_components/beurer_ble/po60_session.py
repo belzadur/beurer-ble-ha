@@ -2,14 +2,24 @@
 # Copyright (C) 2026 codo70. Scale protocols based on openScale (C) olie.xdev, GPL-3.0-or-later.
 """Sync session for the Beurer PO 60 pulse oximeter.
 
-The PO 60 has no standard profile. Protocol after the MIT licensed reader by
+The PO 60 has no standard profile. Commands after the MIT licensed reader by
 Shreyan1 (github.com/Shreyan1/Beurer-PO60-PulseOximeter-Bluetooth-Integration):
 subscribe to 0xFF02, write 0x90 0x05 0x15 and, half a second later,
-0x99 0x00 0x19 to 0xFF01. The oximeter then sends its stored measurements. A
-record starts with 0xE9: end time in bytes 8-13 (year since 2000, month, day,
-hour, minute, second), SpO2 max/min/average in bytes 17-19 and pulse
-max/min/average in the three bytes after that (in the same notification or at
-the start of the next one). All value bytes are masked with 0x7F.
+0x99 0x00 0x19 to 0xFF01.
+
+Framing as captured from a real PO 60 (09.12.2026): the device answers with a
+byte stream that ignores notification borders. Every frame starts with a byte
+that has the high bit set; all following bytes have it clear; the last byte is
+the checksum (sum of the bytes before it & 0x7F). Commands follow the same rule.
+
+  0xE0: info frame, e.g. e0 05 17 00 17 00 13 (meaning of the payload unknown).
+  0xE9: one stored measurement, 24 bytes: index, start time (6), end time (6),
+        duration (3), SpO2 max/min/average, pulse max/min/average, checksum.
+        Time bytes: year since 2000, month, day, hour, minute, second.
+
+One read command returned 10 measurements. Whether the device keeps more and
+sends them on 0x99 <page> is not documented: the session asks for the next page
+as long as the previous one brought new measurements, and stops otherwise.
 
 The device has no user memory: every record belongs to device person "1".
 """
@@ -28,9 +38,19 @@ _LOGGER = logging.getLogger(__name__)
 
 CHR_WRITE = uuid16(0xFF01)
 CHR_NOTIFY = uuid16(0xFF02)
-CMD_START = bytes([0x90, 0x05, 0x15])
-CMD_READ = bytes([0x99, 0x00, 0x19])
 RECORD_START = 0xE9
+RECORD_LEN = 24
+MAX_PAGES = 12
+
+
+def command(code: int, *args: int) -> bytes:
+    """Command frame: code, arguments, checksum (sum & 0x7F)."""
+    body = bytes([code, *args])
+    return body + bytes([sum(body) & 0x7F])
+
+
+CMD_START = command(0x90, 0x05)
+CMD_READ = command(0x99, 0x00)
 
 SPO2_RANGE = (50, 100)
 PULSE_RANGE = (25, 250)
@@ -41,8 +61,8 @@ def _in(value: int, rng: tuple[int, int]) -> int | None:
 
 
 def parse_record(data: bytes, tz: tzinfo | None) -> dict | None:
-    """Parse one record (0xE9 ...). Returns None if it is not a usable measurement."""
-    if len(data) < 20 or data[0] != RECORD_START:
+    """Parse one 0xE9 frame. Returns None if it is not a usable measurement."""
+    if len(data) < 23 or data[0] != RECORD_START:
         return None
     t = data[8:14]
     dt = (
@@ -56,27 +76,39 @@ def parse_record(data: bytes, tz: tzinfo | None) -> dict | None:
     spo2_max, spo2_min, spo2 = (_in(b & 0x7F, SPO2_RANGE) for b in data[17:20])
     if spo2 is None:
         return None
-    values = {
+    pr_max, pr_min, pr = (_in(b & 0x7F, PULSE_RANGE) for b in data[20:23])
+    return {
         "device_ts": to_epoch(dt, tz),
         "spo2": spo2,
         "spo2_min": spo2_min,
         "spo2_max": spo2_max,
+        "pulse_ox": pr,
+        "pulse_ox_min": pr_min,
+        "pulse_ox_max": pr_max,
     }
-    if len(data) >= 23:
-        pr_max, pr_min, pr = (_in(b & 0x7F, PULSE_RANGE) for b in data[20:23])
-        values.update(pulse_ox=pr, pulse_ox_min=pr_min, pulse_ox_max=pr_max)
-    return values
 
 
-def split_records(chunks: list[bytes]) -> list[bytes]:
-    """Join notifications into records: each record begins with 0xE9."""
-    records: list[bytearray] = []
-    for chunk in chunks:
-        if chunk and chunk[0] == RECORD_START:
-            records.append(bytearray(chunk))
-        elif records:
-            records[-1].extend(chunk)
-    return [bytes(r) for r in records]
+def split_frames(chunks: list[bytes]) -> tuple[list[bytes], list[bytes]]:
+    """Cut the notification stream into frames.
+
+    Returns (frames with a valid checksum, rejected byte runs).
+    """
+    stream = b"".join(chunks)
+    frames: list[bytes] = []
+    rejected: list[bytes] = []
+    start = None
+    for i, byte in enumerate(stream + b"\x80"):
+        if byte & 0x80:
+            if start is not None:
+                frame = stream[start:i]
+                if len(frame) >= 2 and sum(frame[:-1]) & 0x7F == frame[-1]:
+                    frames.append(frame)
+                else:
+                    rejected.append(frame)
+            elif i:
+                rejected.append(stream[:i])
+            start = i
+    return frames, rejected
 
 
 class PO60Session(BaseSession):
@@ -108,21 +140,44 @@ class PO60Session(BaseSession):
         await self._notify_with_pairing(notify, "ox")
         self.connected_ok = True
         response = "write" in write.properties
+        seen: set[bytes] = set()
         try:
             await self._client.write_gatt_char(write, CMD_START, response=response)
             await asyncio.sleep(0.5)
-            await self._client.write_gatt_char(write, CMD_READ, response=response)
-            await self._drain(self._handle, idle=5, total=60)
+            for page in range(MAX_PAGES):
+                before = len(seen)
+                await self._client.write_gatt_char(
+                    write, command(0x99, page), response=response
+                )
+                await self._drain(self._handle, idle=5, total=60)
+                seen.update(
+                    f for f in split_frames(self._chunks)[0] if f[0] == RECORD_START
+                )
+                _LOGGER.debug(
+                    "PO 60 page %d: %d new measurement(s)", page, len(seen) - before
+                )
+                if len(seen) == before:
+                    break
         except ScaleDisconnected:
             _LOGGER.debug("PO 60 disconnected after sending")
         finally:
             self._collect()
 
     def _collect(self) -> None:
-        for record in split_records(self._chunks):
-            values = parse_record(record, self._tz)
+        frames, rejected = split_frames(self._chunks)
+        for run in rejected:
+            _LOGGER.debug("PO 60: bytes not understood: %s", run.hex(" "))
+        seen: set[bytes] = set()
+        for frame in frames:
+            if frame[0] != RECORD_START:
+                _LOGGER.debug("PO 60 frame: %s", frame.hex(" "))
+                continue
+            if frame in seen:
+                continue
+            seen.add(frame)
+            values = parse_record(frame, self._tz)
             if values is None:
-                _LOGGER.debug("PO 60: record not understood: %s", record.hex(" "))
+                _LOGGER.debug("PO 60: record not understood: %s", frame.hex(" "))
                 continue
             self.persons.setdefault("1", "Benutzer 1")
             self.measurements.setdefault("1", []).append(values)
