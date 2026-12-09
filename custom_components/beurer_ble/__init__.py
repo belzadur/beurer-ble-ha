@@ -47,6 +47,7 @@ DELETE_USER_SCHEMA = vol.Schema(
 
 
 SERVICE_DELETE_READING = "delete_blood_pressure_reading"
+SERVICE_DELETE_OX_READING = "delete_oximeter_reading"
 DELETE_READING_SCHEMA = vol.All(
     vol.Schema(
         {
@@ -96,7 +97,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     hass.services.async_register(DOMAIN, SERVICE_DELETE_USER, _delete_user, DELETE_USER_SCHEMA)
 
-    async def _delete_reading(call: ServiceCall) -> None:
+    async def _delete(call: ServiceCall, kind: str) -> None:
         person = call.data["person"]
         found = False
         for entry in hass.config_entries.async_entries(DOMAIN):
@@ -106,14 +107,23 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             for pid in list(coordinator.history):
                 owner = "guest" if pid == "guest" else coordinator.ha_person(pid)
                 if owner == person and await coordinator.async_delete_readings(
-                    pid, call.data.get("timestamp"), call.data.get("before")
+                    pid, call.data.get("timestamp"), call.data.get("before"), kind
                 ):
                     found = True
         if not found:
             raise ServiceValidationError("Messung nicht gefunden")
 
+    async def _delete_reading(call: ServiceCall) -> None:
+        await _delete(call, "systolic")
+
+    async def _delete_ox_reading(call: ServiceCall) -> None:
+        await _delete(call, "spo2")
+
     hass.services.async_register(
         DOMAIN, SERVICE_DELETE_READING, _delete_reading, DELETE_READING_SCHEMA
+    )
+    hass.services.async_register(
+        DOMAIN, SERVICE_DELETE_OX_READING, _delete_ox_reading, DELETE_READING_SCHEMA
     )
     return True
 

@@ -293,3 +293,55 @@ async def delete_test():
     assert not any(len(w)>1 and w[1]==0x32 for w in fake.writes) and len(s.users)==2
     print("delete user OK")
 asyncio.run(delete_test())
+
+# Beurer PO 60 (protocol after Shreyan1's MIT reader; frames built from it, not captured from a device)
+po60 = load("po60_session")
+class _Char:
+    def __init__(self, uuid, props): self.uuid=uuid; self.properties=props
+class _Svc:
+    def __init__(self, chars): self.characteristics=chars
+class FakePO60:
+    """Sends two records: the first split over two notifications (20 bytes + pulse), the second in one."""
+    def __init__(self):
+        self.cb=None; self.writes=[]
+        self.services=[_Svc([_Char(po60.CHR_WRITE, ["write"]), _Char(po60.CHR_NOTIFY, ["notify"])])]
+    async def start_notify(self, char, cb): self.cb=cb
+    async def write_gatt_char(self, char, data, response=True):
+        self.writes.append(bytes(data))
+        if bytes(data)==po60.CMD_READ:
+            def rec(y,mo,d,h,mi,s,spo2,pr):
+                b=bytearray(23); b[0]=0xE9; b[1]=0x01
+                b[8:14]=bytes([y-2000,mo,d,h,mi,s]); b[17:20]=bytes(spo2); b[20:23]=bytes(pr); return bytes(b)
+            r1=rec(2026,12,9,19,25,10,[98,93,96],[80,66,72])
+            r2=rec(2026,12,9,20,1,0,[99,97,98],[75,70,73])
+            loop=asyncio.get_running_loop()
+            for f in (r1[:20], r1[20:], r2): loop.call_soon(self.cb, None, bytearray(f))
+async def po60_test():
+    from datetime import timezone
+    fake=FakePO60()
+    s=po60.PO60Session(fake, timezone.utc)
+    s._log_services=lambda: None
+    await s._notify_with_pairing(fake.services[0].characteristics[1], "ox")
+    await fake.write_gatt_char(None, po60.CMD_READ)
+    await s._drain(s._handle, idle=0.2, total=1)
+    s._collect()
+    ms=s.measurements["1"]
+    assert len(ms)==2, ms
+    assert ms[0]["spo2"]==96 and ms[0]["spo2_min"]==93 and ms[0]["spo2_max"]==98, ms[0]
+    assert ms[0]["pulse_ox"]==72 and ms[0]["pulse_ox_min"]==66, ms[0]
+    assert ms[1]["device_ts"]==1796846460 and ms[1]["spo2"]==98, ms[1]
+    # full run: both commands, start first
+    fake=FakePO60(); s=po60.PO60Session(fake, timezone.utc); s._log_services=lambda: None
+    po60.asyncio.sleep=(lambda orig: (lambda t: orig(0)))(asyncio.sleep)
+    s._drain=(lambda orig: (lambda h, idle, total: orig(h, 0.2, 1)))(s._drain)
+    await s.run(0)
+    assert fake.writes==[po60.CMD_START, po60.CMD_READ], fake.writes
+    assert len(s.measurements["1"])==2
+    # rubbish is ignored
+    assert po60.parse_record(bytes([0xE9])+bytes(22), timezone.utc) is None
+    assert devices.identify(None, ["0000ff12-0000-1000-8000-00805f9b34fb"], [0x0611]).model=="PO60"
+    assert devices.identify(None, ["0000ff12-0000-1000-8000-00805f9b34fb"], [0x004C]) is None
+    assert devices.identify("PO60").family==devices.FAMILY_OXIMETER
+    assert devices.identify("Beurer F8:33:31:C5:90:1C", ["00001810-0000-1000-8000-00805f9b34fb"]).family==devices.FAMILY_BPM
+    print("PO60 OK")
+asyncio.run(po60_test())

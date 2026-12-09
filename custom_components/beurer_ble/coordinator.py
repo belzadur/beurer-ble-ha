@@ -32,8 +32,9 @@ from .const import (
     RETRY_COOLDOWN,
     SIGNAL_UPDATE,
 )
-from .devices import FAMILY_SANITAS, FAMILY_STANDARD, DeviceModel
+from .devices import FAMILY_OXIMETER, FAMILY_SANITAS, FAMILY_STANDARD, DeviceModel
 from .gatt import ScaleDisconnected
+from .po60_session import PO60Session
 from .sanitas_protocol import NewUser, start_byte_for_name
 from .sanitas_session import SanitasSession
 from .standard_session import StandardSession
@@ -46,9 +47,18 @@ EVENT_MEASUREMENT = f"{DOMAIN}_measurement"
 GUEST_PIDS = ("guest",)
 
 
+BP_FIELDS = ("systolic", "diastolic", "pulse")
+OX_FIELDS = ("spo2", "spo2_min", "spo2_max", "pulse_ox")
+
+
+def value_fields(meas: dict) -> tuple[str, ...]:
+    """Fields that identify a reading: oximeter or blood pressure."""
+    return OX_FIELDS if "spo2" in meas else BP_FIELDS
+
+
 def reading_key(ts: Any, meas: dict) -> str:
-    """Identity of a blood pressure reading: device time and values."""
-    return "|".join(str(v) for v in (ts, meas.get("systolic"), meas.get("diastolic"), meas.get("pulse")))
+    """Identity of a monitor reading (blood pressure or oximeter): device time and values."""
+    return "|".join(str(v) for v in (ts, *(meas.get(k) for k in value_fields(meas))))
 
 
 def parse_consents(text: str | None) -> dict[int, int]:
@@ -104,6 +114,10 @@ class BeurerCoordinator:
         # Scale users that already had a body analysis (no reference measurement needed).
         self._analysed: set[str] = set()
         self.auto_assign: bool = entry.options.get(CONF_AUTO_ASSIGN, True)
+        if model.family == FAMILY_OXIMETER:
+            # No user memory: all readings are device person 1. Known from the start,
+            # so it can be mapped to an HA person before the first sync.
+            self.persons["1"] = "Benutzer 1"
 
     def ha_person(self, pid: str) -> str | None:
         """HA person entity a device person is mapped to."""
@@ -148,7 +162,7 @@ class BeurerCoordinator:
     async def async_start(self) -> None:
         """Load stored state and start listening for advertisements."""
         if data := await self._store.async_load():
-            self.persons = data.get("persons", {})
+            self.persons = {**self.persons, **data.get("persons", {})}
             self.latest = data.get("latest", {})
             self.history = data.get("history") or {pid: [m] for pid, m in self.latest.items()}
             self.battery = data.get("battery")
@@ -228,6 +242,8 @@ class BeurerCoordinator:
         if self.model.family == FAMILY_STANDARD:
             consents = parse_consents(self.entry.options.get(CONF_CONSENT))
             return StandardSession(client, tz, self.model, consents)
+        if self.model.family == FAMILY_OXIMETER:
+            return PO60Session(client, tz)
         return BPMSession(client, tz)
 
     def _retry_soon(self) -> None:
@@ -288,7 +304,7 @@ class BeurerCoordinator:
             await self._async_process(*self._from_sanitas(session))
             await self._async_finish_user_creation(session)
             await self._async_save()
-        elif isinstance(session, BPMSession):
+        elif isinstance(session, (BPMSession, PO60Session)):
             await self._async_process_bpm(session)
         else:
             await self._async_process(
@@ -404,8 +420,11 @@ class BeurerCoordinator:
         if changed:
             await self._async_save()
 
-    async def _async_process_bpm(self, session: BPMSession) -> None:
-        """New = never seen before; latest = last one the monitor sent (its memory order)."""
+    async def _async_process_bpm(self, session: BPMSession | PO60Session) -> None:
+        """New = never seen before; latest = last one the monitor sent (its memory order).
+
+        The oximeter's memory order is not known: there latest = newest by time."""
+        by_time = isinstance(session, PO60Session)
         now = time.time()
         changed = False
         for pid, label in session.persons.items():
@@ -418,9 +437,7 @@ class BeurerCoordinator:
                 self.persons.setdefault("guest", "Gast")
             newest = None
             for raw in lst:
-                key = "|".join(
-                    str(raw.get(k)) for k in ("device_ts", "systolic", "diastolic", "pulse")
-                )
+                key = "|".join(str(raw.get(k)) for k in ("device_ts", *value_fields(raw)))
                 key = f"{dev_pid}|{key}"
                 if key in self._seen:
                     continue
@@ -443,8 +460,13 @@ class BeurerCoordinator:
                         **meas,
                     },
                 )
-                self._add_history(pid, meas)
-                newest = meas
+                changed |= self._add_history(pid, meas)
+                if newest is None or not by_time or meas["timestamp"] >= newest["timestamp"]:
+                    newest = meas
+            if newest is not None and by_time:
+                old = self.latest.get(pid)
+                if old is not None and old.get("timestamp", 0) > newest["timestamp"]:
+                    newest = None
             if newest is not None:
                 self.latest[pid] = newest
                 changed = True
@@ -523,13 +545,18 @@ class BeurerCoordinator:
             self.latest.pop(pid, None)
 
     async def async_delete_readings(
-        self, pid: str, timestamp: int | None = None, before: int | None = None
+        self,
+        pid: str,
+        timestamp: int | None = None,
+        before: int | None = None,
+        kind: str = "systolic",
     ) -> int:
-        """Delete blood pressure readings of a person: one (timestamp) or all older
-        than `before`. They are remembered and never added again. Returns the count."""
+        """Delete monitor readings (blood pressure, oximeter) of a person: one (timestamp) or all older
+        than `before`. kind = "systolic" (blood pressure) or "spo2" (oximeter). They are
+        remembered and never added again. Returns the count."""
 
         def hit(meas: dict) -> bool:
-            if "systolic" not in meas:
+            if kind not in meas:
                 return False
             ts = meas.get("timestamp", 0)
             return ts == timestamp if timestamp is not None else ts < before

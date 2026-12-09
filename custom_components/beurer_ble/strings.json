@@ -83,6 +83,24 @@
           "description": "Delete all readings older than this Unix timestamp (instead of time)."
         }
       }
+    },
+    "delete_oximeter_reading": {
+      "name": "Delete pulse oximeter reading",
+      "description": "Deletes one pulse oximeter reading of a person (for example a measurement of someone else). It is not added again when the device sends its memory.",
+      "fields": {
+        "person": {
+          "name": "Person",
+          "description": "HA person entity, or guest."
+        },
+        "timestamp": {
+          "name": "Time",
+          "description": "Reading time as Unix timestamp (seconds)."
+        },
+        "before": {
+          "name": "Before",
+          "description": "Delete all readings older than this Unix timestamp (instead of time)."
+        }
+      }
     }
   },
   "selector": {

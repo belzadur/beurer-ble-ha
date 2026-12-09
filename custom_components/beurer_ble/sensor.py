@@ -23,7 +23,7 @@ from homeassistant.util import dt as dt_util
 
 from . import BeurerConfigEntry
 from .const import DOMAIN, SIGNAL_UPDATE
-from .devices import FAMILY_BPM
+from .devices import FAMILY_BPM, FAMILY_OXIMETER
 from .coordinator import BeurerCoordinator
 
 
@@ -79,6 +79,21 @@ SENSORS: dict[str, BeurerSensorDescription] = {
         BeurerSensorDescription(
             key="pulse", name="Puls", icon="mdi:heart", state_class=SensorStateClass.MEASUREMENT,
             native_unit_of_measurement="bpm",
+        ),
+        BeurerSensorDescription(
+            key="spo2", name="Sauerstoffsättigung", icon="mdi:water-percent",
+            state_class=SensorStateClass.MEASUREMENT, native_unit_of_measurement=PERCENTAGE,
+            suggested_display_precision=0, attr_keys=("spo2_max", "device_time_ok"),
+        ),
+        BeurerSensorDescription(
+            key="spo2_min", name="Sauerstoffsättigung niedrigster Wert", icon="mdi:water-percent",
+            state_class=SensorStateClass.MEASUREMENT, native_unit_of_measurement=PERCENTAGE,
+            suggested_display_precision=0,
+        ),
+        BeurerSensorDescription(
+            key="pulse_ox", name="Puls Pulsoximeter", icon="mdi:heart",
+            state_class=SensorStateClass.MEASUREMENT, native_unit_of_measurement="bpm",
+            attr_keys=("pulse_ox_min", "pulse_ox_max"),
         ),
         BeurerSensorDescription(
             key="timestamp", name="Letzte Messung", device_class=SensorDeviceClass.TIMESTAMP,
@@ -187,7 +202,10 @@ class BeurerPersonSensor(_BeurerEntity):
         self._pid = pid
         name = description.name
         if description.key == "timestamp":
-            name = "Letzte Blutdruckmessung" if coordinator.model.family == FAMILY_BPM else "Letzte Wiegung"
+            name = {
+                FAMILY_BPM: "Letzte Blutdruckmessung",
+                FAMILY_OXIMETER: "Letzte Sauerstoffmessung",
+            }.get(coordinator.model.family, "Letzte Wiegung")
         self._attr_unique_id = person_unique_id(coordinator, pid, description.key)
         if person := coordinator.ha_person(pid):
             # One device per HA person, shared by all Beurer devices mapped to it.
@@ -215,7 +233,7 @@ class BeurerPersonSensor(_BeurerEntity):
     def extra_state_attributes(self) -> dict[str, Any] | None:
         meas = self.coordinator.latest.get(self._pid) or {}
         attrs = {k: meas[k] for k in self.entity_description.attr_keys if k in meas}
-        if self.entity_description.key in ("weight_kg", "systolic"):
+        if self.entity_description.key in ("weight_kg", "systolic", "spo2"):
             attrs["device_person"] = self.coordinator.persons.get(self._pid, self._pid)
             attrs["source"] = self.coordinator.name
             if person := self.coordinator.ha_person(self._pid):

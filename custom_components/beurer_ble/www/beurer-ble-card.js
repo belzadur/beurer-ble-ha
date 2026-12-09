@@ -1027,6 +1027,154 @@ const BP_STYLE = `
 
 if (!customElements.get("beurer-ble-bp-card")) customElements.define("beurer-ble-bp-card", BeurerBleBpCard);
 
+/*
+ *   type: custom:beurer-ble-ox-card
+ *   person: person.jane           # HA person (or "guest")
+ *   entity: sensor.jane_letzte_sauerstoffmessung   # optional: reload when it changes
+ *   days: 30                      # chart range
+ *   rows: 20                      # readings in the list (newest first)
+ *   limits:                       # optional: colour by thresholds (entities or numbers)
+ *     normal_from: input_number.spo2_normal_from   # green from here
+ *     low_upto: input_number.spo2_low_upto         # red up to here, yellow in between
+ *
+ * Pulse oximeter (Beurer PO 60) of one person from the integration's own readings:
+ * chart of the average and the lowest value, list where single readings can be deleted.
+ */
+const OX_TEXT = {
+  de: { pulse: "Puls", del: "Löschen", ask: "Diese Messung löschen?", yes: "Ja, löschen", no: "Abbrechen",
+        none: "Keine Messungen gespeichert.", nochart: "Keine Messungen im Zeitraum.", avg: "Durchschnitt", min: "niedrigster Wert",
+        lowest: "niedrigster", more: "weitere anzeigen" },
+  en: { pulse: "Pulse", del: "Delete", ask: "Delete this reading?", yes: "Yes, delete", no: "Cancel",
+        none: "No readings stored.", nochart: "No readings in this range.", avg: "average", min: "lowest",
+        lowest: "lowest", more: "show more" },
+};
+
+class BeurerBleOxCard extends BeurerBleBpCard {
+  _t(k) { return OX_TEXT[this._lang][k]; }
+
+  // 0 ok, 1 below normal, 2 low, -1 no limits
+  _level(m) {
+    const l = this._limits();
+    if (l.normal_from === null || l.normal_from === undefined || l.low_upto === null || l.low_upto === undefined) return -1;
+    if (m.spo2 <= l.low_upto) return 2;
+    if (m.spo2 < l.normal_from) return 1;
+    return 0;
+  }
+
+  async _load() {
+    try {
+      const all = await this._hass.callWS({ type: "beurer_ble/history", person: this._config.person });
+      this._readings = all.filter((r) => num(r.spo2) !== null && r.timestamp).reverse();
+      this._error = null;
+    } catch (err) {
+      this._readings = [];
+      this._error = String(err.message || err);
+    }
+    this._render();
+  }
+
+  async _delete(ts) {
+    try {
+      await this._hass.callService("beurer_ble", "delete_oximeter_reading", {
+        person: this._config.person,
+        timestamp: ts,
+      });
+    } catch (err) {
+      this._error = String(err.message || err);
+    }
+    this._ask = null;
+    await this._load();
+  }
+
+  _chart() {
+    const days = Number(this._config.days) || 30;
+    const t1 = Date.now() / 1000, t0 = t1 - days * 86400;
+    const pts = this._readings.filter((r) => r.timestamp >= t0).slice().reverse();
+    const box = el("div", { class: "chart" }, [
+      el("div", { class: "legend" }, [
+        el("span", { class: "sys", text: this._t("avg") }),
+        el("span", { class: "dia", text: this._t("min") }),
+        el("span", { class: "range", text: `${days} ${this._lang === "de" ? "Tage" : "days"}` }),
+      ]),
+    ]);
+    if (!pts.length) {
+      box.append(el("div", { class: "msg", text: this._t("nochart") }));
+      return box;
+    }
+    const W = 600, H = 190, L = 34, R = 8, T = 8, B = 20;
+    const vals = pts.flatMap((p) => [p.spo2, p.spo2_min]).filter((v) => num(v) !== null);
+    const lim = this._limits();
+    let lo = Math.min(...vals, 88), hi = 100;
+    lo = Math.floor((lo - 1) / 2) * 2;
+    const x = (t) => L + ((t - t0) / (t1 - t0)) * (W - L - R);
+    const y = (v) => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
+    const s = svg("svg", { viewBox: `0 0 ${W} ${H}` });
+    const step = hi - lo > 12 ? 4 : 2;
+    for (let v = hi; v >= lo; v -= step) {
+      s.append(svg("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), class: "grid" }));
+      const tx = svg("text", { x: L - 5, y: y(v) + 4, class: "axis", "text-anchor": "end" });
+      tx.textContent = v;
+      s.append(tx);
+    }
+    for (const k of ["normal_from", "low_upto"]) {
+      if (lim[k] !== null && lim[k] !== undefined && lim[k] > lo && lim[k] < hi) {
+        s.append(svg("line", { x1: L, x2: W - R, y1: y(lim[k]), y2: y(lim[k]), class: "lim lim-sys" }));
+      }
+    }
+    for (const [t, anchor] of [[t0, "start"], [t1, "end"]]) {
+      const tx = svg("text", { x: x(t), y: H - 5, class: "axis", "text-anchor": anchor });
+      tx.textContent = this._fmt(t, { day: "2-digit", month: "2-digit" });
+      s.append(tx);
+    }
+    for (const [key, cls] of [["spo2", "sys"], ["spo2_min", "dia"]]) {
+      const kp = pts.filter((p) => num(p[key]) !== null);
+      if (kp.length > 1) {
+        s.append(svg("polyline", { points: kp.map((p) => `${x(p.timestamp)},${y(p[key])}`).join(" "), class: `line ${cls}` }));
+      }
+      for (const p of kp) {
+        const c = svg("circle", { cx: x(p.timestamp), cy: y(p[key]), r: 4, class: `dot ${cls}` });
+        const title = svg("title");
+        title.textContent = `${this._fmt(p.timestamp, { dateStyle: "short", timeStyle: "short" })}: ${p[key]} %`;
+        c.append(title);
+        s.append(c);
+      }
+    }
+    box.append(s);
+    return box;
+  }
+
+  _list() {
+    const list = el("div", { class: "list" });
+    if (!this._readings.length) {
+      list.append(el("div", { class: "msg", text: this._t("none") }));
+      return list;
+    }
+    for (const r of this._readings.slice(0, this._shown)) {
+      const lvl = this._level(r);
+      const low = num(r.spo2_min) !== null && r.spo2_min !== r.spo2 ? ` · ${this._t("lowest")} ${r.spo2_min} %` : "";
+      list.append(el("div", { class: "row" }, [
+        el("div", { class: "when", text: this._fmt(r.timestamp, { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) + low }),
+        el("div", { class: `bp lvl${lvl}`, text: `${r.spo2} %` }),
+        el("div", { class: "pulse", text: num(r.pulse_ox) !== null ? `${this._t("pulse")} ${r.pulse_ox}` : "" }),
+        el("button", { class: "del", title: this._t("del"), "aria-label": this._t("del"), onclick: () => { this._ask = r.timestamp; this._render(); } }, [el("ha-icon", { icon: "mdi:trash-can-outline" })]),
+      ]));
+      if (this._ask === r.timestamp) {
+        list.append(el("div", { class: "ask" }, [
+          el("span", { text: this._t("ask") }),
+          el("button", { class: "yes", text: this._t("yes"), onclick: () => this._delete(r.timestamp) }),
+          el("button", { class: "no", text: this._t("no"), onclick: () => { this._ask = null; this._render(); } }),
+        ]));
+      }
+    }
+    if (this._readings.length > this._shown) {
+      list.append(el("button", { class: "more", text: this._t("more"), onclick: () => { this._shown += Number(this._config.rows) || 20; this._render(); } }));
+    }
+    return list;
+  }
+}
+
+if (!customElements.get("beurer-ble-ox-card")) customElements.define("beurer-ble-ox-card", BeurerBleOxCard);
+
 window.customCards = window.customCards || [];
 if (!window.customCards.some((c) => c.type === "beurer-ble-card")) {
   window.customCards.push({
@@ -1041,6 +1189,14 @@ if (!window.customCards.some((c) => c.type === "beurer-ble-stats-card")) {
     type: "beurer-ble-stats-card",
     name: "Beurer BLE Statistik",
     description: "Tabelle der letzten Messungen (Gewicht, Blutdruck) mit CSV- und PDF-Export",
+    preview: false,
+  });
+}
+if (!window.customCards.some((c) => c.type === "beurer-ble-ox-card")) {
+  window.customCards.push({
+    type: "beurer-ble-ox-card",
+    name: "Beurer BLE Pulsoximeter",
+    description: "Sauerstoff und Puls einer Person (PO 60): Verlauf und Liste, einzelne Messungen löschbar",
     preview: false,
   });
 }

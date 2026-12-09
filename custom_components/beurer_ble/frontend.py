@@ -80,6 +80,8 @@ def ws_persons(hass: HomeAssistant, connection: websocket_api.ActiveConnection, 
                 # Scale and monitor both have a "timestamp" sensor; keep them apart.
                 if key == "timestamp" and "systolic" in meas:
                     key = "bp_timestamp"
+                elif key == "timestamp" and "spo2" in meas:
+                    key = "ox_timestamp"
                 person["entities"].setdefault(key, entity_id)
     connection.send_result(msg["id"], sorted(persons.values(), key=lambda p: p["name"]))
 
