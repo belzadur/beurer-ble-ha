@@ -795,7 +795,7 @@ if (!customElements.get("beurer-ble-stats-card-editor")) {
  *   person: person.jane           # HA person (or "guest")
  *   entity: sensor.jane_letzte_blutdruckmessung   # optional: reload when it changes
  *   days: 30                      # chart range
- *   rows: 20                      # readings in the list (newest first)
+ *   rows: 20                      # unused since 1.0.7.5: the running month is listed, finished months and years fold
  *   limits:                       # optional: colour by thresholds (entities or numbers)
  *     sys_elevated: input_number.bp_sys_elevated
  *     sys_high: input_number.bp_sys_high
@@ -808,10 +808,10 @@ if (!customElements.get("beurer-ble-stats-card-editor")) {
 const BP_TEXT = {
   de: { pulse: "Puls", del: "Löschen", ask: "Diese Messung löschen?", yes: "Ja, löschen", no: "Abbrechen",
         none: "Keine Messungen gespeichert.", nochart: "Keine Messungen im Zeitraum.", sys: "oben", dia: "unten",
-        irr: "unregelmäßiger Herzschlag", mov: "Bewegung", cuff: "Manschette saß nicht richtig", more: "weitere anzeigen" },
+        irr: "unregelmäßiger Herzschlag", mov: "Bewegung", cuff: "Manschette saß nicht richtig", more: "weitere anzeigen", n: "Messungen" },
   en: { pulse: "Pulse", del: "Delete", ask: "Delete this reading?", yes: "Yes, delete", no: "Cancel",
         none: "No readings stored.", nochart: "No readings in this range.", sys: "systolic", dia: "diastolic",
-        irr: "irregular heartbeat", mov: "movement", cuff: "cuff not fitted", more: "show more" },
+        irr: "irregular heartbeat", mov: "movement", cuff: "cuff not fitted", more: "show more", n: "readings" },
 };
 
 class BeurerBleBpCard extends HTMLElement {
@@ -956,33 +956,75 @@ class BeurerBleBpCard extends HTMLElement {
     return box;
   }
 
+  // Rows of one reading: the line itself, device hints, delete question.
+  _rows(r) {
+    const lvl = this._level(r);
+    const hints = [r.irregular_pulse && this._t("irr"), r.body_movement && this._t("mov"), r.cuff_fit_ok === false && this._t("cuff")].filter(Boolean);
+    const out = [el("div", { class: "row" }, [
+      el("div", { class: "when", text: this._fmt(r.timestamp, { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) }),
+      el("div", { class: `bp lvl${lvl}`, text: `${r.systolic}/${r.diastolic}` }),
+      el("div", { class: "pulse", text: r.pulse !== undefined && r.pulse !== null ? `${this._t("pulse")} ${r.pulse}` : "" }),
+      this._delButton(r),
+    ])];
+    if (hints.length) out.push(el("div", { class: "hint", text: hints.join(" · ") }));
+    return out;
+  }
+
+  // Summary of a closed month or year: number of readings and mean.
+  _summary(list) {
+    const mean = (k) => Math.round(list.reduce((s, r) => s + Number(r[k]), 0) / list.length);
+    return `${list.length} ${this._t("n")} · Ø ${mean("systolic")}/${mean("diastolic")}`;
+  }
+
+  _delButton(r) {
+    return el("button", { class: "del", title: this._t("del"), "aria-label": this._t("del"), onclick: () => { this._ask = r.timestamp; this._render(); } }, [el("ha-icon", { icon: "mdi:trash-can-outline" })]);
+  }
+
+  _ask_row(r) {
+    if (this._ask !== r.timestamp) return null;
+    return el("div", { class: "ask" }, [
+      el("span", { text: this._t("ask") }),
+      el("button", { class: "yes", text: this._t("yes"), onclick: () => this._delete(r.timestamp) }),
+      el("button", { class: "no", text: this._t("no"), onclick: () => { this._ask = null; this._render(); } }),
+    ]);
+  }
+
+  // Readings of the running month stay open; each finished month folds into a line (month, count, mean),
+  // finished years into one line per year with their months inside. Open folds survive a re-render.
   _list() {
     const list = el("div", { class: "list" });
     if (!this._readings.length) {
       list.append(el("div", { class: "msg", text: this._t("none") }));
       return list;
     }
-    for (const r of this._readings.slice(0, this._shown)) {
-      const lvl = this._level(r);
-      const hints = [r.irregular_pulse && this._t("irr"), r.body_movement && this._t("mov"), r.cuff_fit_ok === false && this._t("cuff")].filter(Boolean);
-      const row = el("div", { class: "row" }, [
-        el("div", { class: "when", text: this._fmt(r.timestamp, { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) }),
-        el("div", { class: `bp lvl${lvl}`, text: `${r.systolic}/${r.diastolic}` }),
-        el("div", { class: "pulse", text: r.pulse !== undefined && r.pulse !== null ? `${this._t("pulse")} ${r.pulse}` : "" }),
-        el("button", { class: "del", title: this._t("del"), "aria-label": this._t("del"), onclick: () => { this._ask = r.timestamp; this._render(); } }, [el("ha-icon", { icon: "mdi:trash-can-outline" })]),
-      ]);
-      list.append(row);
-      if (hints.length) list.append(el("div", { class: "hint", text: hints.join(" · ") }));
-      if (this._ask === r.timestamp) {
-        list.append(el("div", { class: "ask" }, [
-          el("span", { text: this._t("ask") }),
-          el("button", { class: "yes", text: this._t("yes"), onclick: () => this._delete(r.timestamp) }),
-          el("button", { class: "no", text: this._t("no"), onclick: () => { this._ask = null; this._render(); } }),
-        ]));
-      }
+    this._open = this._open || new Set();
+    const lang = this._hass.language || undefined;
+    const now = new Date();
+    const curYear = now.getFullYear(), curMonth = `${curYear}-${now.getMonth()}`;
+    const years = new Map();
+    for (const r of this._readings) {
+      const d = new Date(r.timestamp * 1000), y = d.getFullYear(), m = `${y}-${d.getMonth()}`;
+      if (!years.has(y)) years.set(y, new Map());
+      const months = years.get(y);
+      if (!months.has(m)) months.set(m, { date: d, rows: [] });
+      months.get(m).rows.push(r);
     }
-    if (this._readings.length > this._shown) {
-      list.append(el("button", { class: "more", text: this._t("more"), onclick: () => { this._shown += Number(this._config.rows) || 20; this._render(); } }));
+    const fill = (box, rows) => { for (const r of rows) box.append(...[...this._rows(r), this._ask_row(r)].filter(Boolean)); };
+    const fold = (key, label, rows, inner) => {
+      const det = el("details", { class: "fold", open: this._open.has(key) || rows.some((r) => r.timestamp === this._ask) ? "" : false });
+      det.addEventListener("toggle", () => { if (det.open) this._open.add(key); else this._open.delete(key); });
+      det.append(el("summary", {}, [el("span", { class: "flabel", text: label }), el("span", { class: "fsum", text: this._summary(rows) })]));
+      inner(det);
+      return det;
+    };
+    const monthFold = (m, g) => fold(m, g.date.toLocaleDateString(lang, { month: "long", year: "numeric" }), g.rows, (det) => fill(det, g.rows));
+    for (const [y, months] of years) {
+      if (y === curYear) {
+        for (const [m, g] of months) { if (m === curMonth) fill(list, g.rows); else list.append(monthFold(m, g)); }
+      } else {
+        const all = [...months.values()].flatMap((g) => g.rows);
+        list.append(fold(`y${y}`, String(y), all, (det) => { for (const [m, g] of months) det.append(monthFold(m, g)); }));
+      }
     }
     return list;
   }
@@ -1023,6 +1065,16 @@ const BP_STYLE = `
   .ask .no { background: none; color: var(--secondary-text-color); border: 1px solid var(--divider-color); border-radius: 12px; padding: 8px 12px; min-height: 40px; }
   .more { margin-top: 10px; background: none; border: 1px solid var(--divider-color); color: var(--primary-color); border-radius: 12px; padding: 8px 12px; min-height: 40px; }
   .msg { color: var(--secondary-text-color); font-size: 13px; padding: 8px 0; }
+  .fold { border-bottom: 1px solid var(--divider-color); }
+  .fold > summary { display: flex; gap: 10px; align-items: center; min-height: 44px; cursor: pointer; font-size: 13px; color: var(--secondary-text-color); }
+  .fold > summary::-webkit-details-marker { display: none; }
+  .fold > summary::before { content: "›"; display: inline-block; width: 12px; font-size: 18px; line-height: 1; transition: transform .15s; }
+  .fold[open] > summary::before { transform: rotate(90deg); }
+  .fold > summary { list-style: none; }
+  .fold > summary .flabel { color: var(--primary-text-color); }
+  .fold > summary .fsum { margin-left: auto; }
+  .fold .fold { margin-left: 14px; }
+  .fold .row:last-child { border-bottom: 0; }
 `;
 
 if (!customElements.get("beurer-ble-bp-card")) customElements.define("beurer-ble-bp-card", BeurerBleBpCard);
@@ -1043,10 +1095,10 @@ if (!customElements.get("beurer-ble-bp-card")) customElements.define("beurer-ble
 const OX_TEXT = {
   de: { pulse: "Puls", del: "Löschen", ask: "Diese Messung löschen?", yes: "Ja, löschen", no: "Abbrechen",
         none: "Keine Messungen gespeichert.", nochart: "Keine Messungen im Zeitraum.", avg: "Durchschnitt", min: "niedrigster Wert",
-        lowest: "niedrigster", more: "weitere anzeigen" },
+        lowest: "niedrigster", more: "weitere anzeigen", n: "Messungen" },
   en: { pulse: "Pulse", del: "Delete", ask: "Delete this reading?", yes: "Yes, delete", no: "Cancel",
         none: "No readings stored.", nochart: "No readings in this range.", avg: "average", min: "lowest",
-        lowest: "lowest", more: "show more" },
+        lowest: "lowest", more: "show more", n: "readings" },
 };
 
 class BeurerBleOxCard extends BeurerBleBpCard {
@@ -1143,33 +1195,20 @@ class BeurerBleOxCard extends BeurerBleBpCard {
     return box;
   }
 
-  _list() {
-    const list = el("div", { class: "list" });
-    if (!this._readings.length) {
-      list.append(el("div", { class: "msg", text: this._t("none") }));
-      return list;
-    }
-    for (const r of this._readings.slice(0, this._shown)) {
-      const lvl = this._level(r);
-      const low = num(r.spo2_min) !== null && r.spo2_min !== r.spo2 ? ` · ${this._t("lowest")} ${r.spo2_min} %` : "";
-      list.append(el("div", { class: "row" }, [
-        el("div", { class: "when", text: this._fmt(r.timestamp, { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) + low }),
-        el("div", { class: `bp lvl${lvl}`, text: `${r.spo2} %` }),
-        el("div", { class: "pulse", text: num(r.pulse_ox) !== null ? `${this._t("pulse")} ${r.pulse_ox}` : "" }),
-        el("button", { class: "del", title: this._t("del"), "aria-label": this._t("del"), onclick: () => { this._ask = r.timestamp; this._render(); } }, [el("ha-icon", { icon: "mdi:trash-can-outline" })]),
-      ]));
-      if (this._ask === r.timestamp) {
-        list.append(el("div", { class: "ask" }, [
-          el("span", { text: this._t("ask") }),
-          el("button", { class: "yes", text: this._t("yes"), onclick: () => this._delete(r.timestamp) }),
-          el("button", { class: "no", text: this._t("no"), onclick: () => { this._ask = null; this._render(); } }),
-        ]));
-      }
-    }
-    if (this._readings.length > this._shown) {
-      list.append(el("button", { class: "more", text: this._t("more"), onclick: () => { this._shown += Number(this._config.rows) || 20; this._render(); } }));
-    }
-    return list;
+  _rows(r) {
+    const lvl = this._level(r);
+    const low = num(r.spo2_min) !== null && r.spo2_min !== r.spo2 ? ` · ${this._t("lowest")} ${r.spo2_min} %` : "";
+    return [el("div", { class: "row" }, [
+      el("div", { class: "when", text: this._fmt(r.timestamp, { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) + low }),
+      el("div", { class: `bp lvl${lvl}`, text: `${r.spo2} %` }),
+      el("div", { class: "pulse", text: num(r.pulse_ox) !== null ? `${this._t("pulse")} ${r.pulse_ox}` : "" }),
+      this._delButton(r),
+    ])];
+  }
+
+  _summary(list) {
+    const v = list.map((r) => Number(r.spo2));
+    return `${list.length} ${this._t("n")} · Ø ${Math.round(v.reduce((s, x) => s + x, 0) / v.length)} % · ${this._t("lowest")} ${Math.min(...list.map((r) => num(r.spo2_min) ?? Number(r.spo2)))} %`;
   }
 }
 
