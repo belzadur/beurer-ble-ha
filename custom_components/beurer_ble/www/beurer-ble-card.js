@@ -901,15 +901,27 @@ class BeurerBleBpCard extends HTMLElement {
     return new Date(ts * 1000).toLocaleString(this._hass.language || undefined, opts);
   }
 
+  // Time axis: the configured days, but no longer than the readings go back (plus half a day), so a few
+  // days of readings are spread over the width instead of piling up at the right edge.
+  _span(days) {
+    const t1 = Date.now() / 1000, full = t1 - days * 86400;
+    const first = this._readings.length ? this._readings[this._readings.length - 1].timestamp : t1;
+    const t0 = Math.max(full, Math.min(first, t1 - 86400) - 43200);
+    const label = t0 > full
+      ? `${this._lang === "de" ? "seit" : "since"} ${this._fmt(first, { day: "2-digit", month: "2-digit" })}`
+      : `${days} ${this._lang === "de" ? "Tage" : "days"}`;
+    return { t0, t1, label };
+  }
+
   _chart() {
     const days = Number(this._config.days) || 30;
-    const t1 = Date.now() / 1000, t0 = t1 - days * 86400;
+    const { t0, t1, label } = this._span(days);
     const pts = this._readings.filter((r) => r.timestamp >= t0).slice().reverse();
     const box = el("div", { class: "chart" }, [
       el("div", { class: "legend" }, [
         el("span", { class: "sys", text: this._t("sys") }),
         el("span", { class: "dia", text: this._t("dia") }),
-        el("span", { class: "range", text: `${days} ${this._lang === "de" ? "Tage" : "days"}` }),
+        el("span", { class: "range", text: label }),
       ]),
     ]);
     if (!pts.length) {
@@ -945,7 +957,7 @@ class BeurerBleBpCard extends HTMLElement {
         s.append(svg("polyline", { points: pts.map((p) => `${x(p.timestamp)},${y(p[key])}`).join(" "), class: `line ${cls}` }));
       }
       for (const p of pts) {
-        const c = svg("circle", { cx: x(p.timestamp), cy: y(p[key]), r: 4, class: `dot ${cls}` });
+        const c = svg("circle", { cx: x(p.timestamp), cy: y(p[key]), r: 3, class: `dot ${cls}` });
         const title = svg("title");
         title.textContent = `${this._fmt(p.timestamp, { dateStyle: "short", timeStyle: "short" })}: ${p.systolic}/${p.diastolic}`;
         c.append(title);
@@ -1140,13 +1152,13 @@ class BeurerBleOxCard extends BeurerBleBpCard {
 
   _chart() {
     const days = Number(this._config.days) || 30;
-    const t1 = Date.now() / 1000, t0 = t1 - days * 86400;
+    const { t0, t1, label } = this._span(days);
     const pts = this._readings.filter((r) => r.timestamp >= t0).slice().reverse();
     const box = el("div", { class: "chart" }, [
       el("div", { class: "legend" }, [
         el("span", { class: "sys", text: this._t("avg") }),
         el("span", { class: "dia", text: this._t("min") }),
-        el("span", { class: "range", text: `${days} ${this._lang === "de" ? "Tage" : "days"}` }),
+        el("span", { class: "range", text: label }),
       ]),
     ]);
     if (!pts.length) {
@@ -1184,7 +1196,7 @@ class BeurerBleOxCard extends BeurerBleBpCard {
         s.append(svg("polyline", { points: kp.map((p) => `${x(p.timestamp)},${y(p[key])}`).join(" "), class: `line ${cls}` }));
       }
       for (const p of kp) {
-        const c = svg("circle", { cx: x(p.timestamp), cy: y(p[key]), r: 4, class: `dot ${cls}` });
+        const c = svg("circle", { cx: x(p.timestamp), cy: y(p[key]), r: 3, class: `dot ${cls}` });
         const title = svg("title");
         title.textContent = `${this._fmt(p.timestamp, { dateStyle: "short", timeStyle: "short" })}: ${p[key]} %`;
         c.append(title);
